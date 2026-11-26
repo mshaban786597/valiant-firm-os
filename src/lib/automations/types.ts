@@ -6,15 +6,15 @@ import { LeadStatus } from "@prisma/client";
  * matching trigger string (see engine.runTrigger).
  */
 export const TRIGGERS = [
-  { value: "lead_created", label: "Lead created" },
-  { value: "lead_scored", label: "Lead scored" },
-  { value: "contact_created", label: "Contact created" },
-  { value: "campaign_created", label: "Campaign created" },
-  { value: "deal_won", label: "Deal won" },
-  { value: "client_at_risk", label: "Client marked at-risk" },
-  { value: "report_due", label: "Report due" },
-  { value: "gbp_review", label: "New GBP review" },
-  { value: "webhook_received", label: "Inbound webhook" },
+  { value: "lead_created", label: "Lead created", when: "A lead is added by hand or by the daily prospecting run. A CSV import does not fire it." },
+  { value: "lead_scored", label: "Lead scored", when: "A lead is scored." },
+  { value: "contact_created", label: "Contact created", when: "A contact is added." },
+  { value: "campaign_created", label: "Campaign created", when: "A campaign is added." },
+  { value: "deal_won", label: "Deal won", when: "A deal is moved to Won." },
+  { value: "client_at_risk", label: "Client marked at-risk", when: "A client changes to At risk, by hand or by a health check that scores under 60." },
+  { value: "report_due", label: "Monthly report due", when: "Once a month per active client that has no monthly report for last month yet. Checked every 15 minutes." },
+  { value: "gbp_review", label: "New GBP review", when: "A Business Profile sync finds more reviews than the sync before it. Needs a connected profile." },
+  { value: "webhook_received", label: "Inbound webhook", when: "A signed webhook arrives." },
 ] as const;
 
 export type TriggerType = (typeof TRIGGERS)[number]["value"];

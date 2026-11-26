@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { telemetry } from "@/lib/telemetry";
 import { isMonitorDue } from "@/lib/monitoring/fingerprint";
 import { runMonitorsBatch } from "@/lib/monitoring/run-batch";
+import { fireReportDue } from "@/lib/automations/scheduled";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,8 +12,8 @@ export const maxDuration = 60;
 /**
  * Runs every enabled monitor that is due (by its cadence), records results, and
  * drives the incident lifecycle. CRON_SECRET-gated (header `x-cron-secret` or
- * `Authorization: Bearer`). Scheduled every 15 minutes by
- * .github/workflows/monitor-cron.yml.
+ * `Authorization: Bearer`). Scheduled every 15 minutes by a cron job on the
+ * host. The same tick fires the time-based workflow trigger "report due".
  */
 export async function GET(req: Request) {
   const secret = process.env.CRON_SECRET;
@@ -25,6 +26,16 @@ export async function GET(req: Request) {
     null;
   if (provided !== secret) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  // One cheap query when no "report due" workflow exists. It runs before the
+  // monitors so a long monitor batch cannot starve it.
+  const reportDue = await fireReportDue().catch(() => ({ due: 0, fired: 0 }));
+  if (reportDue.fired > 0) {
+    await telemetry.info({
+      source: "cron.report-due",
+      message: `Monthly report due: fired for ${reportDue.fired} of ${reportDue.due} clients`,
+    });
   }
 
   const monitors = await prisma.monitor.findMany({
@@ -47,5 +58,5 @@ export async function GET(req: Request) {
     message: `Ran ${summary.checked} due monitors (${summary.opened} opened, ${summary.resolved} resolved)`,
   });
 
-  return NextResponse.json({ success: true, ...summary });
+  return NextResponse.json({ success: true, ...summary, reportDueFired: reportDue.fired });
 }

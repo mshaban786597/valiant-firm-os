@@ -966,7 +966,7 @@ model Workflow {
   id             String    @id @default(uuid())
   organizationId String
   name           String
-  trigger        String // lead_created | lead_scored | deal_won | client_at_risk | report_due | gbp_review | webhook_received
+  trigger        String // one of TRIGGERS in src/lib/automations/types.ts
   actions        Json      @default("[]") // [{ type, config }]
   enabled        Boolean   @default(true)
   lastRunAt      DateTime?

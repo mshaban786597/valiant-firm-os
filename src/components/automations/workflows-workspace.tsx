@@ -243,6 +243,7 @@ function NewWorkflowModal({
             </select>
           </label>
         </div>
+        <p className="text-xs text-muted">{TRIGGERS.find((t) => t.value === trigger)?.when}</p>
 
         <div className="space-y-2">
           <div className="text-xs font-semibold text-muted">Then (actions)</div>

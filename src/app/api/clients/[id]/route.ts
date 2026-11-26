@@ -5,6 +5,7 @@ import { requireApiOrg } from "@/lib/api-org";
 import { requirePermission } from "@/lib/api-permission";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/audit";
+import { runTrigger } from "@/lib/automations/engine";
 
 const patchSchema = z
   .object({
@@ -86,6 +87,15 @@ export async function PATCH(req: Request, props: { params: Promise<{ id: string 
     entity: "Client",
     entityId: client.id,
   });
+
+  if (client.status === ClientStatus.AtRisk && existing.status !== ClientStatus.AtRisk) {
+    await runTrigger("client_at_risk", {
+      organizationId: org.organizationId,
+      userId: org.userId,
+      clientId: client.id,
+      payload: { clientName: client.businessName, reason: "status_changed" },
+    }).catch(() => {});
+  }
 
   return NextResponse.json({ client });
 }

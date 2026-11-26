@@ -7,6 +7,7 @@ import { logAiEvent } from "@/lib/ai/log";
 import { requireApiOrg } from "@/lib/api-org";
 import { healthRiskRequestSchema } from "@/lib/schemas/inputs";
 import { prisma } from "@/lib/prisma";
+import { runTrigger } from "@/lib/automations/engine";
 import { ClientStatus, TaskPriority, TaskStatus } from "@prisma/client";
 
 export async function POST(req: Request) {
@@ -71,6 +72,15 @@ export async function POST(req: Request) {
           output.composite_score < 60 ? ClientStatus.AtRisk : client.status,
       },
     });
+
+    if (output.composite_score < 60 && client.status !== ClientStatus.AtRisk) {
+      await runTrigger("client_at_risk", {
+        organizationId: org.organizationId,
+        userId: org.userId,
+        clientId: client.id,
+        payload: { clientName: client.businessName, reason: "health_score", score: output.composite_score },
+      }).catch(() => {});
+    }
 
     if (output.composite_score < 60) {
       await prisma.founderAlert.create({

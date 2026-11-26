@@ -1,6 +1,8 @@
 import { prisma } from "@/lib/prisma";
 import { getGoogleAccessToken } from "@/lib/integrations/google-auth";
 import { siteDomain } from "@/lib/clients/link-site";
+import { runTrigger } from "@/lib/automations/engine";
+import { newReviewsSince } from "@/lib/automations/signals";
 import {
   GBP_SCOPE,
   GBP_STATE_COPY,
@@ -156,6 +158,13 @@ export async function syncGbpLocation(
   const totals = sumDays(days.data);
 
   const reviews = location.accountName ? await gbpReviewSummary(t.token, location.accountName, location.gbpId, deps.fetchImpl) : null;
+  // Read before the update below overwrites it: the count the last sync stored.
+  const before = reviews?.ok
+    ? await prisma.gbpLocation.findUnique({
+        where: { id: location.id },
+        select: { organizationId: true, clientId: true, businessName: true, reviewCount: true, reviewsState: true },
+      })
+    : null;
 
   await prisma.$transaction([
     prisma.gbpMetricDay.deleteMany({ where: { gbpLocationId: location.id, date: { gte: period.start, lte: period.end } } }),
@@ -191,6 +200,14 @@ export async function syncGbpLocation(
       },
     }),
   ]);
+  const added = before && reviews?.ok ? newReviewsSince(before, reviews.data.reviewCount) : 0;
+  if (before && reviews?.ok && added > 0) {
+    await runTrigger("gbp_review", {
+      organizationId: before.organizationId,
+      clientId: before.clientId ?? undefined,
+      payload: { profile: before.businessName, newReviews: added, reviewCount: reviews.data.reviewCount, rating: reviews.data.rating },
+    }).catch(() => []);
+  }
   return {
     ok: true,
     state: "ok",

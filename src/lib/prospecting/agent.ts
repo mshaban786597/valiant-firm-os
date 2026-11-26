@@ -1,6 +1,7 @@
 import { LeadStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/audit";
+import { runTrigger } from "@/lib/automations/engine";
 import {
   businessNameFrom,
   classifyResults,
@@ -230,6 +231,13 @@ export async function runProspecting(input: ProspectingInput): Promise<Prospecti
       ],
     });
     added.push({ leadId: lead.id, businessName, domain: r.domain, position: r.position, email: emails[0] ?? null });
+    if (!isDemo) {
+      await runTrigger("lead_created", {
+        organizationId: input.organizationId,
+        leadId: lead.id,
+        payload: { businessName, niche: input.niche, source: "prospecting" },
+      }).catch(() => []);
+    }
   }
   const handled = added.length + (skipped.site_unreachable ?? 0) + (skipped.not_local ?? 0);
   if (classified.picked.length > handled) skipped.over_run_limit = classified.picked.length - handled;
