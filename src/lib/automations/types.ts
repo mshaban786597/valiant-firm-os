@@ -60,6 +60,11 @@ export const actionSchema = z.discriminatedUnion("type", [
     }),
   }),
   z.object({
+    // Scores the lead in context the same way the Score button does. No settings.
+    type: z.literal("score_lead"),
+    config: z.object({}).default({}),
+  }),
+  z.object({
     type: z.literal("log"),
     config: z.object({ message: z.string().min(1).max(500) }),
   }),
@@ -95,5 +100,11 @@ export interface TriggerContext {
   clientId?: string;
   dealId?: string;
   reportId?: string;
+  /**
+   * 0 or unset when an event in the app started the workflow; 1 when another
+   * workflow's action did. Actions that fire a trigger refuse to run at depth 1,
+   * so two workflows cannot start each other for ever.
+   */
+  depth?: number;
   payload?: Record<string, unknown>;
 }

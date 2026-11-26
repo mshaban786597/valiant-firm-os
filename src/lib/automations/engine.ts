@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/audit";
 import { telemetry } from "@/lib/telemetry";
 import { LEAD_TRANSITIONS, canTransition } from "@/lib/status";
+import { scoreAndSaveLead } from "@/lib/ai/score-and-save-lead";
 import {
   actionsSchema,
   type TriggerContext,
@@ -80,6 +81,26 @@ async function executeAction(
         data: { status: action.config.status },
       });
       return `lead_status:${action.config.status}`;
+    }
+
+    case "score_lead": {
+      if (!ctx.leadId) throw new Error("score_lead requires a lead in context");
+      if ((ctx.depth ?? 0) > 0) {
+        throw new Error("score_lead cannot run in a workflow started by a score or by another workflow");
+      }
+      const lead = await prisma.lead.findFirst({
+        where: { id: ctx.leadId, organizationId: ctx.organizationId },
+      });
+      if (!lead) throw new Error("score_lead: lead not found");
+      const scored = await scoreAndSaveLead(lead, ctx.organizationId);
+      await runTrigger("lead_scored", {
+        organizationId: ctx.organizationId,
+        userId: ctx.userId,
+        leadId: lead.id,
+        depth: 1,
+        payload: { compositeScore: scored.score.composite_score, queued: scored.queued, via: "automation" },
+      }).catch(() => []);
+      return `lead_score:${scored.score.composite_score}(${scored.provider}${scored.queued ? ",queued" : ""})`;
     }
 
     case "draft_email_campaign": {

@@ -24,6 +24,7 @@ const ACTION_TYPES = [
   { value: "create_task", label: "Create task" },
   { value: "create_alert", label: "Create alert" },
   { value: "update_lead_status", label: "Update lead status" },
+  { value: "score_lead", label: "Score the lead" },
   { value: "draft_email_campaign", label: "Draft email campaign" },
   { value: "log", label: "Log message" },
   { value: "webhook_post", label: "POST to webhook" },
@@ -61,6 +62,8 @@ function buildActionConfig(a: DraftAction) {
       return { type: a.type, config: { title: a.title, severity: a.severity } };
     case "update_lead_status":
       return { type: a.type, config: { status: a.status } };
+    case "score_lead":
+      return { type: a.type, config: {} };
     case "draft_email_campaign":
       return { type: a.type, config: { name: a.name, subject: a.subject, body: a.body } };
     case "log":
@@ -277,6 +280,11 @@ function NewWorkflowModal({
                   <option value="warning">warning</option>
                   <option value="critical">critical</option>
                 </select>
+              )}
+              {a.type === "score_lead" && (
+                <p className="text-xs text-muted">
+                  Scores the lead the same way the Score button does: Claude when it is connected, the built-in rules otherwise. A score of 65 or more moves a new lead to the outreach queue. Nothing is sent. Use it with a lead trigger.
+                </p>
               )}
               {a.type === "update_lead_status" && (
                 <select value={a.status} onChange={(e) => updateAction(i, { status: e.target.value as LeadStatus })} className="w-full rounded-lg border border-card-border bg-background px-2 py-1.5 text-sm">
