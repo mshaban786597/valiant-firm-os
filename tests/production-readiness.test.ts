@@ -241,11 +241,9 @@ describe("alert channel adapters", () => {
     expect(body.to).toEqual(["muhammad@valiantfirm.com"]);
     f.mockRestore();
   });
-  it("telegram keeps the message id; slack has no reference; a rejection is a failure", async () => {
+  it("telegram keeps the message id; a rejection is a failure", async () => {
     const f = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(json({ ok: true, result: { message_id: 77 } }));
     expect(await SENDERS.telegram(msg, { TELEGRAM_BOT_TOKEN: "t", TELEGRAM_CHAT_ID: "1" })).toEqual({ error: null, ref: "77" });
-    f.mockResolvedValueOnce(new Response("ok", { status: 200 }));
-    expect(await SENDERS.slack(msg, { SLACK_WEBHOOK_URL: "https://hooks.slack.test/x" })).toEqual({ error: null, ref: null });
     f.mockResolvedValueOnce(json({ message: "bad key" }, 401));
     expect(await SENDERS.email(msg, { RESEND_API_KEY: "bad", ALERT_EMAIL_TO: "a@b.co" })).toEqual({ error: "HTTP 401", ref: null });
     f.mockRestore();
@@ -253,7 +251,6 @@ describe("alert channel adapters", () => {
   it("names exactly what each channel still needs", () => {
     expect(channelSetup({})).toEqual({
       email: ["RESEND_API_KEY", "ALERT_EMAIL_TO"],
-      slack: ["SLACK_WEBHOOK_URL"],
       telegram: ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"],
     });
     expect(channelSetup({ ALERT_EMAIL_TO: "muhammad@valiantfirm.com" }).email).toEqual(["RESEND_API_KEY"]);

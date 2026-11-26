@@ -4,12 +4,11 @@
  */
 type Env = Record<string, string | undefined>;
 
-export type Channel = "email" | "slack" | "telegram";
+export type Channel = "email" | "telegram";
 
 export function channelStatus(env: Env = process.env): Record<Channel, boolean> {
   return {
     email: !!env.RESEND_API_KEY && !!env.ALERT_EMAIL_TO,
-    slack: !!env.SLACK_WEBHOOK_URL,
     telegram: !!env.TELEGRAM_BOT_TOKEN && !!env.TELEGRAM_CHAT_ID,
   };
 }
@@ -19,7 +18,6 @@ export function channelSetup(env: Env = process.env): Record<Channel, string[]> 
   const missing = (keys: string[]) => keys.filter((k) => !env[k]);
   return {
     email: missing(["RESEND_API_KEY", "ALERT_EMAIL_TO"]),
-    slack: missing(["SLACK_WEBHOOK_URL"]),
     telegram: missing(["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"]),
   };
 }

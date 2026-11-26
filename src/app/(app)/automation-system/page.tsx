@@ -74,7 +74,7 @@ export default async function AutomationSystemPage() {
   const signedIn = await signedInTools(organizationId);
   const connectedTools = INTEGRATIONS.filter((t) => integrationState(t, process.env, signedIn) === "connected").length;
   const channels = channelStatus();
-  const channelNames = (["email", "slack", "telegram"] as const).filter((c) => channels[c]);
+  const channelNames = (["email", "telegram"] as const).filter((c) => channels[c]);
 
   const steps = [
     { n: 1, title: "Monitor", value: checks24h, unit: "checks in the last 24h", href: "/monitoring" },
@@ -229,7 +229,7 @@ export default async function AutomationSystemPage() {
             <IconChip icon={Send} tone="money" size="sm" />
           </div>
           <div className="mt-1 text-2xl font-semibold">{alertsSent}</div>
-          <div className="text-xs text-muted">by email, Slack or Telegram</div>
+          <div className="text-xs text-muted">by email or Telegram</div>
         </Link>
       </section>
     </PageShell>

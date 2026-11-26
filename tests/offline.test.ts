@@ -8,7 +8,7 @@ import { channelStatus } from "@/lib/notifications/dispatch";
  */
 describe("tests are offline", () => {
   it("has no alert channel configured, whatever .env holds", () => {
-    expect(channelStatus()).toEqual({ email: false, slack: false, telegram: false });
+    expect(channelStatus()).toEqual({ email: false, telegram: false });
   });
 
   it("has no AI or Google credential", () => {

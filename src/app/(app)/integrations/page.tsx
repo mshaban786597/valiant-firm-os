@@ -44,7 +44,8 @@ export default async function IntegrationsPage(
   }));
 
   const logs = await prisma.notificationLog.findMany({
-    where: { organizationId, isDemo: getDataScope().isDemo },
+    // Only channels that still exist: rows of a removed channel were never sent.
+    where: { organizationId, isDemo: getDataScope().isDemo, channel: { in: ["email", "telegram"] } },
     orderBy: { createdAt: "desc" },
     take: 30,
   });

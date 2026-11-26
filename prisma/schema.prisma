@@ -1298,12 +1298,12 @@ model IncidentEvent {
   @@index([incidentId, createdAt])
 }
 
-// Outbound notification attempts (email / Slack / Telegram). Truthful log:
+// Outbound notification attempts (email / Telegram). Truthful log:
 // "skipped" = channel not configured, never reported as sent.
 model NotificationLog {
   id             String   @id @default(uuid())
   organizationId String
-  channel        String // email | slack | telegram
+  channel        String // email | telegram
   event          String // incident_opened | incident_resolved | new_lead | approval_requested | test
   title          String
   status         String // sent | skipped | failed

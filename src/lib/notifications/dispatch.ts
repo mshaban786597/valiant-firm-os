@@ -1,8 +1,8 @@
 import { prisma } from "@/lib/prisma";
 
 /**
- * Outbound notifications: Email (Resend), Slack (incoming webhook), Telegram
- * (bot). Each channel is env-gated.
+ * Outbound notifications: Email (Resend) and Telegram (bot). Each channel is
+ * env-gated.
  *
  * Delivery states (never inflated):
  *  - skipped  nothing was attempted (channel not configured, or a fixture record)
@@ -81,7 +81,7 @@ async function post(url: string, init: RequestInit, pickRef: (json: unknown) => 
   try {
     ref = pickRef(await res.clone().json());
   } catch {
-    ref = null; // e.g. Slack answers with the plain text "ok"
+    ref = null; // the provider answered without a JSON body
   }
   return { error: null, ref };
 }
@@ -101,16 +101,6 @@ export const SENDERS: Record<Channel, (m: { subject: string; text: string }, env
         }),
       },
       (j) => (j as { id?: string } | null)?.id ?? null,
-    ),
-  slack: (m, env) =>
-    post(
-      env.SLACK_WEBHOOK_URL!,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text: m.text }),
-      },
-      () => null,
     ),
   telegram: (m, env) =>
     post(
@@ -137,7 +127,7 @@ export interface NotifyResult {
 export async function notify(input: NotificationInput, env: Env = process.env): Promise<NotifyResult[]> {
   const configured = channelStatus(env);
   const message = formatNotification(input, env.NEXTAUTH_URL);
-  const channels: Channel[] = ["email", "slack", "telegram"];
+  const channels: Channel[] = ["email", "telegram"];
 
   const results = await Promise.all(
     channels.map(async (channel): Promise<NotifyResult> => {

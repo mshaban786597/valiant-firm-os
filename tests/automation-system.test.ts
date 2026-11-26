@@ -142,16 +142,15 @@ describe("website suite", () => {
 
 describe("notifications", () => {
   it("reports a channel as configured only when all its env vars are set", () => {
-    expect(channelStatus({})).toEqual({ email: false, slack: false, telegram: false });
+    expect(channelStatus({})).toEqual({ email: false, telegram: false });
     expect(channelStatus({ RESEND_API_KEY: "k" }).email).toBe(false);
     expect(
       channelStatus({
         RESEND_API_KEY: "k",
         ALERT_EMAIL_TO: "a@b.co",
-        SLACK_WEBHOOK_URL: "https://hooks.slack.test/x",
         TELEGRAM_BOT_TOKEN: "t",
       }),
-    ).toEqual({ email: true, slack: true, telegram: false });
+    ).toEqual({ email: true, telegram: false });
   });
   it("formats a subject with severity and a deep link", () => {
     const m = formatNotification(
@@ -168,7 +167,7 @@ describe("integration catalog", () => {
   it("has unique ids and covers the diagram's tool groups", () => {
     const ids = INTEGRATIONS.map((t) => t.id);
     expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
-    ["gsc", "ga4", "google-ads", "ubersuggest", "meta-ads", "tiktok-ads", "mailchimp", "slack", "telegram"].forEach(
+    ["gsc", "ga4", "google-ads", "ubersuggest", "meta-ads", "tiktok-ads", "mailchimp", "telegram"].forEach(
       (id) => expect(getIntegration(id)).not.toBeNull(),
     );
   });

@@ -157,14 +157,6 @@ export const INTEGRATIONS: ToolIntegration[] = [
     data: "live",
   },
   {
-    id: "slack",
-    name: "Slack",
-    category: "Notifications",
-    powers: "Alerts posted to a Slack channel",
-    envVars: ["SLACK_WEBHOOK_URL"],
-    data: "live",
-  },
-  {
     id: "telegram",
     name: "Telegram",
     category: "Notifications",

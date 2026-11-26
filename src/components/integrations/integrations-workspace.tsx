@@ -108,7 +108,7 @@ export function IntegrationsWorkspace({
       const failed = data.results.filter((r) => r.status === "failed").map((r) => r.channel);
       if (sent.length) toast.success(`Test alert sent to: ${sent.join(", ")}.`);
       else if (failed.length) toast.error(`Test alert failed on: ${failed.join(", ")}.`);
-      else toast.error("No alert channel is connected yet. Add email, Slack or Telegram first.");
+      else toast.error("No alert channel is connected yet. Add email or Telegram first.");
       router.refresh();
     } finally {
       setBusy(null);

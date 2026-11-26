@@ -51,7 +51,7 @@ Exit evidence, by state: healthy and unmeasured are live (app's own site and big
 | Form submission check | **Pending** | No designated test route or test destination on the site; synthetic submissions are not sent to the real form. |
 | GSC adapter | **Fixture verified** | `gsc.ts`, `gsc-sync.ts`, `google-auth.ts`: test access against the exact property id, paginated sync, per-period metrics with safe replay, aggregate CTR, error states that keep known data. Tests cover pagination, quota, wrong property, missing credential. UI: Test access / Sync / Disconnect on SEO page. |
 | GSC sync for Big Bend Gutters | **Blocked** | Needs (1) `GOOGLE_SERVICE_ACCOUNT_JSON` — a Google Cloud service-account key with the Search Console API enabled; (2) that service account added as a user on the property; (3) the exact property identifier (`sc-domain:bigbendgutters.com` or the URL-prefix form) and a client record to map it to. Owner: whoever owns the BBG Search Console property. Reconciliation against the GSC UI can only happen after that. |
-| Alert channel | **Blocked** (adapters Fixture verified) | 0 of 3 channels configured. Email to the test inbox needs `RESEND_API_KEY` + `ALERT_EMAIL_TO=muhammad@valiantfirm.com` (Slack: `SLACK_WEBHOOK_URL`; Telegram: `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`). Adapters tested with a mocked provider, including provider reference capture. States shown: not attempted / accepted by provider / failed. |
+| Alert channel | **Blocked** (adapters Fixture verified) | 0 of 2 channels configured. Email to the test inbox needs `RESEND_API_KEY` + `ALERT_EMAIL_TO=muhammad@valiantfirm.com` (Telegram: `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`). Adapters tested with a mocked provider, including provider reference capture. States shown: not attempted / accepted by provider / failed. |
 | Integration count | **Live verified** | 1 of 32 connected: Website Monitor (built in). Nothing else has credentials. |
 
 ## Phase 3 — Client Operations: failure → report (fixture, demo scope)
@@ -98,7 +98,7 @@ Status: **Fixture verified**. No real email was sent to anyone.
 | Meta Ads, Mailchimp, Calendly, Stripe, Shopify, Anthropic, Telegram, Resend | Implemented, verification pending | connection test built; no credentials to run it |
 | TikTok Ads, Amazon, eBay, Etsy | Pending | credential slot only |
 | Ubersuggest | Imported | No API key. Data is pulled through the Ubersuggest connector in Claude and stored as dated snapshots. Ahrefs, Semrush and Moz were removed on 2026-11-23: not used. |
-| Email / Slack / Telegram alerts | Fixture verified; live Blocked | no channel configured |
+| Email / Telegram alerts | Fixture verified; live Blocked | no channel configured |
 | Outreach sending | Fixture verified; live Blocked | off by default (see Phase 4) |
 | Email campaigns module | Sample data | "Send" is simulated and shows sample engagement; it does not send email |
 | Agents | Implemented | Registry (`src/lib/agents/registry.ts`) with role, contract, permissions, budget, fallback. OpenClaw, Hermes and Atomic runtimes are not connected; their capabilities are served by the built-in workers named on the Automation System page. |
@@ -128,7 +128,7 @@ Status: **Fixture verified**. No real email was sent to anyone.
 | Blocker | Exact action | Owner |
 |---|---|---|
 | GSC live sync | Create service account, enable Search Console API, add it as a user on the BBG property, set `GOOGLE_SERVICE_ACCOUNT_JSON`, give the exact property id | BBG Search Console owner |
-| External alert | Set `RESEND_API_KEY` and `ALERT_EMAIL_TO` (or Slack / Telegram values) in `.env` and Vercel | Account holder |
+| External alert | Set `RESEND_API_KEY` and `ALERT_EMAIL_TO` (or Telegram values) in `.env` and Vercel | Account holder |
 | 15-minute schedule | Set `CRON_SECRET` in Vercel; set `APP_URL` and `CRON_SECRET` as GitHub repository secrets | Account holder |
 | Page speed | Set `PAGESPEED_API_KEY` | Account holder |
 | Staging | Set the three auth/database variables for the Vercel Preview environment | Account holder |

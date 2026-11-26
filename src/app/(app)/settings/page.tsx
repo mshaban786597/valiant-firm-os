@@ -38,7 +38,6 @@ export default async function SettingsPage() {
     ["GOOGLE_SERVICE_ACCOUNT_JSON", "Placeholder — GA4/GSC/GBP APIs"],
     ["DATAFORSEO_LOGIN", "Placeholder"],
     ["DATAFORSEO_PASSWORD", "Placeholder"],
-    ["SLACK_SIGNING_SECRET", "Placeholder"],
   ];
 
   return (
