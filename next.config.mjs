@@ -1,4 +1,7 @@
 /** @type {import('next').NextConfig} */
+// The build script is `next build --webpack`: on Hostinger shared hosting the
+// Turbopack build cannot start its CSS worker process and stops at globals.css
+// (build 01a217b4, 2026-11-26). `next dev` still uses Turbopack.
 const nextConfig = {
   // Outside Vercel (for example shared hosting) a build has few processes and
   // little memory to spare: collect page data with one worker instead of one
