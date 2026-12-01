@@ -4,16 +4,21 @@ import { telemetry } from "@/lib/telemetry";
 import { isMonitorDue } from "@/lib/monitoring/fingerprint";
 import { runMonitorsBatch } from "@/lib/monitoring/run-batch";
 import { fireReportDue } from "@/lib/automations/scheduled";
+import { sendDailyDigest } from "@/lib/monitoring/daily-digest";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
+/** Pause before a failed uptime check is looked at again in the same tick. */
+const UPTIME_RECHECK_PAUSE_MS = 20_000;
+
 /**
  * Runs every enabled monitor that is due (by its cadence), records results, and
  * drives the incident lifecycle. CRON_SECRET-gated (header `x-cron-secret` or
  * `Authorization: Bearer`). Scheduled every 15 minutes by a cron job on the
- * host. The same tick fires the time-based workflow trigger "report due".
+ * host. The same tick fires the time-based workflow trigger "report due" and
+ * sends the daily site report.
  */
 export async function GET(req: Request) {
   const secret = process.env.CRON_SECRET;
@@ -51,12 +56,41 @@ export async function GET(req: Request) {
   const due = monitors
     .filter((m) => isMonitorDue(m.lastCheckAt, m.cadenceMinutes, now))
     .slice(0, 80);
-  const summary = await runMonitorsBatch(due, 8, "scheduler");
+  const { unconfirmedIds, ...summary } = await runMonitorsBatch(due, 8, "scheduler");
+
+  // An uptime incident needs two failures in a row. Waiting for the next tick
+  // would hold a "site is down" alert back by 15 minutes, so a site that just
+  // failed is looked at again after a short pause. If it answers, it was a blip
+  // and nothing is opened.
+  const recheckIds = due.filter((m) => m.type === "UPTIME" && unconfirmedIds.includes(m.id)).map((m) => m.id);
+  let rechecked = 0;
+  if (recheckIds.length > 0) {
+    await new Promise((resolve) => setTimeout(resolve, UPTIME_RECHECK_PAUSE_MS));
+    const again = await prisma.monitor.findMany({ where: { id: { in: recheckIds } } });
+    const second = await runMonitorsBatch(again, 8, "scheduler");
+    rechecked = second.checked;
+    summary.opened += second.opened;
+    summary.resolved += second.resolved;
+  }
 
   await telemetry.info({
     source: "cron.run-monitors",
-    message: `Ran ${summary.checked} due monitors (${summary.opened} opened, ${summary.resolved} resolved)`,
+    message:
+      `Ran ${summary.checked} due monitors (${summary.opened} opened, ${summary.resolved} resolved)` +
+      (rechecked ? `; rechecked ${rechecked} failed uptime checks` : ""),
   });
 
-  return NextResponse.json({ success: true, ...summary, reportDueFired: reportDue.fired });
+  // After the checks, so the report shows what this tick just found.
+  const digest = await sendDailyDigest().catch(() => ({ sent: 0 }));
+  if (digest.sent > 0) {
+    await telemetry.info({ source: "cron.site-digest", message: `Daily site report sent (${digest.sent})` });
+  }
+
+  return NextResponse.json({
+    success: true,
+    ...summary,
+    uptimeRechecked: rechecked,
+    reportDueFired: reportDue.fired,
+    siteDigestSent: digest.sent,
+  });
 }

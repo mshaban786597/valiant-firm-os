@@ -27,6 +27,17 @@ describe("incident fingerprint + severity", () => {
     expect(isMonitorDue(new Date("2026-01-01T11:40:00Z"), 15, now)).toBe(true);
     expect(isMonitorDue(new Date("2026-01-01T11:50:00Z"), 15, now)).toBe(false);
   });
+  it("is due on the next tick although the last check finished a little after its tick", () => {
+    // Ticks at 11:45 and 12:00; the 11:45 check was stamped when it finished.
+    const tick = new Date("2026-01-01T12:00:02Z");
+    expect(isMonitorDue(new Date("2026-01-01T11:45:09Z"), 15, tick)).toBe(true);
+    expect(isMonitorDue(new Date("2026-01-01T11:46:30Z"), 15, tick)).toBe(true);
+    // Run by hand five minutes ago: not due yet.
+    expect(isMonitorDue(new Date("2026-01-01T11:55:00Z"), 15, tick)).toBe(false);
+    // A daily check gets the same two minutes, not a share of its day.
+    expect(isMonitorDue(new Date("2025-12-31T12:01:30Z"), 1440, tick)).toBe(true);
+    expect(isMonitorDue(new Date("2025-12-31T12:05:00Z"), 1440, tick)).toBe(false);
+  });
 });
 
 // ---- incident lifecycle (mocked prisma) ---------------------------------

@@ -12,6 +12,8 @@ export interface BatchSummary {
   resolved: number;
   /** Re-runs inside the check window (recorded, but not fresh observations). */
   retries: number;
+  /** Monitors whose failure is not confirmed yet (first of the failures an incident needs). */
+  unconfirmedIds: string[];
 }
 
 /**
@@ -34,6 +36,7 @@ export async function runMonitorsBatch(
     opened: 0,
     resolved: 0,
     retries: 0,
+    unconfirmedIds: [],
   };
   let cursor = 0;
   const now = new Date();
@@ -53,6 +56,7 @@ export async function runMonitorsBatch(
         else summary.unknown++;
         if (outcome.action === "incident_opened") summary.opened++;
         if (outcome.action === "incident_resolved") summary.resolved++;
+        if (outcome.action === "failure_unconfirmed") summary.unconfirmedIds.push(monitor.id);
       } catch {
         summary.unknown++;
       }

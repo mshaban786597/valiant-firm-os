@@ -42,6 +42,16 @@ export function defaultSeverity(type: MonitorType | string): IncidentSeverity {
   }
 }
 
+/**
+ * How much earlier than its full cadence a check already counts as due.
+ *
+ * The scheduler ticks on a fixed interval and a check is stamped when it
+ * finishes, a few seconds after its tick began. Measured exactly, a 15-minute
+ * check is therefore always a few seconds short of due on the next tick and
+ * waits for the one after: it ran every 30 minutes instead of every 15.
+ */
+const DUE_SLACK_MS = 2 * 60_000;
+
 /** Is a monitor due to run, given its cadence and last check time? */
 export function isMonitorDue(
   lastCheckAt: Date | null,
@@ -49,5 +59,7 @@ export function isMonitorDue(
   now: Date = new Date(),
 ): boolean {
   if (!lastCheckAt) return true;
-  return now.getTime() - lastCheckAt.getTime() >= cadenceMinutes * 60_000;
+  const cadenceMs = cadenceMinutes * 60_000;
+  const slack = Math.min(DUE_SLACK_MS, cadenceMs / 5);
+  return now.getTime() - lastCheckAt.getTime() >= cadenceMs - slack;
 }

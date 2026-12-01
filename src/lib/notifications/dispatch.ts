@@ -23,6 +23,8 @@ export type NotificationEvent =
   | "outreach_sent"
   | "outreach_problem"
   | "campaign_sent"
+  | "site_digest"
+  | "workflow_alert"
   | "test";
 
 import { channelStatus, type Channel } from "@/lib/notifications/channels";
@@ -53,6 +55,8 @@ const EVENT_LABEL: Record<NotificationEvent, string> = {
   outreach_sent: "Outreach sent",
   outreach_problem: "Outreach needs attention",
   campaign_sent: "Email campaign sent",
+  site_digest: "Daily site report",
+  workflow_alert: "Alert",
   test: "Test",
 };
 
