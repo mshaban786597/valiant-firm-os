@@ -5,6 +5,7 @@ import { requireApiOrg } from "@/lib/api-org";
 import { requirePermission } from "@/lib/api-permission";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/audit";
+import { runTrigger } from "@/lib/automations/engine";
 
 const patchSchema = z
   .object({
@@ -27,10 +28,8 @@ const patchSchema = z
   })
   .strict();
 
-export async function GET(
-  _req: Request,
-  { params }: { params: { id: string } },
-) {
+export async function GET(_req: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   const org = await requireApiOrg();
   if (!org.ok) return org.response;
 
@@ -47,10 +46,8 @@ export async function GET(
   return NextResponse.json({ client });
 }
 
-export async function PATCH(
-  req: Request,
-  { params }: { params: { id: string } },
-) {
+export async function PATCH(req: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   const org = await requirePermission("client.write");
   if (!org.ok) return org.response;
 
@@ -91,13 +88,20 @@ export async function PATCH(
     entityId: client.id,
   });
 
+  if (client.status === ClientStatus.AtRisk && existing.status !== ClientStatus.AtRisk) {
+    await runTrigger("client_at_risk", {
+      organizationId: org.organizationId,
+      userId: org.userId,
+      clientId: client.id,
+      payload: { clientName: client.businessName, reason: "status_changed" },
+    }).catch(() => {});
+  }
+
   return NextResponse.json({ client });
 }
 
-export async function DELETE(
-  _req: Request,
-  { params }: { params: { id: string } },
-) {
+export async function DELETE(_req: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   const org = await requirePermission("client.delete");
   if (!org.ok) return org.response;
 
