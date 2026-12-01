@@ -5,6 +5,7 @@ import { isMonitorDue } from "@/lib/monitoring/fingerprint";
 import { runMonitorsBatch } from "@/lib/monitoring/run-batch";
 import { fireReportDue } from "@/lib/automations/scheduled";
 import { sendDailyDigest } from "@/lib/monitoring/daily-digest";
+import { draftDueMonthlyReports } from "@/lib/reports/draft-due";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,7 +19,8 @@ const UPTIME_RECHECK_PAUSE_MS = 20_000;
  * drives the incident lifecycle. CRON_SECRET-gated (header `x-cron-secret` or
  * `Authorization: Bearer`). Scheduled every 15 minutes by a cron job on the
  * host. The same tick fires the time-based workflow trigger "report due" and
- * sends the daily site report.
+ * sends the daily site report, and from the 3rd of the month drafts last
+ * month's client reports, one per tick.
  */
 export async function GET(req: Request) {
   const secret = process.env.CRON_SECRET;
@@ -86,9 +88,15 @@ export async function GET(req: Request) {
     await telemetry.info({ source: "cron.site-digest", message: `Daily site report sent (${digest.sent})` });
   }
 
+  const drafts = await draftDueMonthlyReports().catch(() => ({ drafted: 0, waiting: 0 }));
+  if (drafts.drafted > 0) {
+    await telemetry.info({ source: "cron.report-drafts", message: `Monthly report drafted (${drafts.drafted}); ${drafts.waiting} still to do` });
+  }
+
   return NextResponse.json({
     success: true,
     ...summary,
+    reportsDrafted: drafts.drafted,
     uptimeRechecked: rechecked,
     reportDueFired: reportDue.fired,
     siteDigestSent: digest.sent,

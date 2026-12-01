@@ -3,9 +3,14 @@
 Architecture, conventions, and commands for future sessions. Read this first.
 
 ## Stack
-Next.js 14.2 (App Router) · TypeScript (strict) · Prisma 5.22 (Postgres) ·
+Next.js 16.4 (App Router) · React 19 · TypeScript (strict) · Prisma 5.22 (Postgres, Neon) ·
 NextAuth v4 (Credentials + JWT) · Zod 4 · Tailwind · Recharts · Vitest ·
 Playwright (E2E). API routes run on the **Node.js runtime** (Prisma/bcrypt).
+
+Live at https://app.valiantfirm.net on Hostinger (Node.js 22). The build script is
+`next build --webpack`: Turbopack cannot build on that host. `next build` no longer
+lints; run `npm run lint` (`eslint .`). The local `.env` points at the **live database**:
+never run `npm run pilots` or `npm run db:seed:demo` against it, and no sample data anywhere.
 
 ## Layout
 - `src/app/(app)/*` — authenticated pages (server components fetch via Prisma).
@@ -16,10 +21,16 @@ Playwright (E2E). API routes run on the **Node.js runtime** (Prisma/bcrypt).
   - `permissions.ts` — RBAC matrix (`can(role, action)`); `status.ts` — lifecycle
     state machines; `deals.ts`, `money.ts` — pure domain math.
   - `rate-limit.ts` — DB-backed login throttle; `webhooks.ts` — HMAC verify.
-  - `automations/*` — workflow engine; `integrations/registry.ts` + `sample.ts`.
+  - `automations/*` — workflow engine (`types.ts` lists every trigger and action;
+    `signals.ts` + `scheduled.ts` hold the time-based ones); `integrations/*` — Google
+    (GSC, GA4, GBP, Ads), Ubersuggest.
+  - `monitoring/*` — site checks, incidents, the daily site report (`digest.ts`).
+  - `reports/*` — incident reports and the monthly report draft (`monthly-draft.ts`).
+  - `notifications/*` — alerts by email and Telegram. Keep sending code out of modules
+    that pages import.
   - `audit.ts`, `telemetry.ts`, `api-logger.ts` — audit + observability.
 - `src/lib/schemas/*` — Zod input/output schemas. `src/components/ui/*` — shared UI.
-- `prisma/schema.prisma` — 36 models. `prisma/seed.ts` (system-only, production-safe),
+- `prisma/schema.prisma` — 68 models. `prisma/seed.ts` (system-only, production-safe),
   `prisma/seed-demo.ts` (dev sample data). `tests/*` — vitest. `e2e/*` — Playwright.
   `scripts/*` — data + auth ops.
 
@@ -54,6 +65,8 @@ npx prisma migrate deploy            # apply migrations (DB must be reachable)
 npm run data:audit-demo              # dry-run report of demo rows
 npm run data:clean-demo -- --confirm # back up + remove demo rows (transactional)
 npm run auth:reset-founder           # rotate founder password (prints once, local)
+npm run data:backup                  # copy every table to backups/ (read-only, verified)
+npm run lint                         # eslint (the build does not lint)
 npm run test:e2e                     # Playwright (needs: playwright install + dev server)
 ```
 
@@ -63,9 +76,16 @@ Optional (empty = feature off): `ANTHROPIC_API_KEY`, `RESEND_API_KEY`,
 `WEBHOOK_SECRET*`, `CRON_SECRET`, `ALLOW_OUTBOUND_WEBHOOKS`, `ALLOW_UNVERIFIED_WEBHOOKS`.
 Health check: `GET /api/health` reports server/db/schema/authConfigured (no secret values).
 
+## Scheduled work
+Hostinger cron jobs call secret-gated `/api/cron/*` endpoints (list in
+`docs/PRODUCTION_READINESS.md`). The 15-minute `run-monitors` tick also fires the
+"report due" trigger, sends the daily site report (from 04:00 UTC) and, from the 3rd of
+the month, drafts last month's client reports. Email to prospects stays off unless
+`OUTREACH_LIVE_SENDING` is set; campaigns are locked to the allowed recipient list.
+
 ## Adding a feature (checklist)
 1. Prisma model (+ `organizationId`, indexes on org/client/status/date) → migration.
 2. Zod schema in `src/lib/schemas/`. 3. API route: `requirePermission` → validate →
 mutate → `writeAuditLog`. 4. Server page + client workspace reusing `ui/*`.
-5. Add to sidebar nav + `middleware.ts` protected prefixes + `permissions.ts` actions.
+5. Add to sidebar nav + `src/proxy.ts` protected prefixes + `permissions.ts` actions.
 6. Unit tests in `tests/`. 7. Run all three gates.

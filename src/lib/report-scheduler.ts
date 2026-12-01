@@ -45,6 +45,35 @@ async function computeSummary(input: ReturnType<typeof toSummaryInput>): Promise
   return { provider, output, tokensUsed: ai ? ai.tokensUsed : 0, costEstimate: ai ? ai.costEstimate : 0 };
 }
 
+/** Write the summary of one report from its numbers (Claude, or the rules when it is not connected). */
+export async function summarizeReport(report: ReportWithClient): Promise<string> {
+  const input = toSummaryInput(report);
+  const { provider, output, tokensUsed, costEstimate } = await computeSummary(input);
+
+  await prisma.report.update({
+    where: { id: report.id },
+    data: {
+      reportSummary: output.executive_summary,
+      nextMonthPlan: output.next_30_days.join("\n"),
+      aiSummary: output as unknown as Prisma.InputJsonValue,
+    },
+  });
+
+  await logAiEvent({
+    organizationId: report.organizationId,
+    agentName: "Scheduled Reporting Agent",
+    inputType: "report_metrics",
+    outputType: "report_summary_json",
+    status: provider === "rules" ? "fallback" : "success",
+    relatedRecord: report.id,
+    payloadIn: input,
+    payloadOut: output,
+    costEstimate,
+    tokensUsed,
+  });
+  return provider;
+}
+
 export interface GeneratedReport {
   reportId: string;
   clientName: string;
@@ -73,30 +102,7 @@ export async function generateDueReports(
 
   const generated: GeneratedReport[] = [];
   for (const report of due) {
-    const input = toSummaryInput(report);
-    const { provider, output, tokensUsed, costEstimate } = await computeSummary(input);
-
-    await prisma.report.update({
-      where: { id: report.id },
-      data: {
-        reportSummary: output.executive_summary,
-        nextMonthPlan: output.next_30_days.join("\n"),
-        aiSummary: output as unknown as Prisma.InputJsonValue,
-      },
-    });
-
-    await logAiEvent({
-      organizationId: report.organizationId,
-      agentName: "Scheduled Reporting Agent",
-      inputType: "report_metrics",
-      outputType: "report_summary_json",
-      status: provider === "rules" ? "fallback" : "success",
-      relatedRecord: report.id,
-      payloadIn: input,
-      payloadOut: output,
-      costEstimate,
-      tokensUsed,
-    });
+    const provider = await summarizeReport(report);
 
     generated.push({
       reportId: report.id,

@@ -1,5 +1,28 @@
 # VF Agency OS — 78 → production: implementation register
 
+## State on 2026-12-01 (this section is current; rows further down are from November and are kept as history)
+
+Live at https://app.valiantfirm.net (Hostinger, Next.js 16.4.6). Gates: `npx tsc --noEmit` clean,
+`npx vitest run` 564 tests in 56 files, `npm run build` passes, `npm audit` 0 findings.
+
+| Area | Status | Evidence |
+|---|---|---|
+| Site monitoring, 11 sites, 144 checks | Live verified | Scheduler runs every 15 minutes; uptime checks seen at 08:00, 08:15, 08:30, 08:45 UTC on 1 Dec after the cadence fix |
+| Alerts by email and Telegram | Live verified | Incident alerts and the first daily site report (1 Dec 08:00 UTC) accepted by both providers |
+| Search Console (11 properties), Analytics (15) | Live verified | All synced within two days |
+| Prospecting, lead scoring with Claude | Live verified | 29 leads, all scored by Claude on 26 Nov. Two saved searches, each run weekly |
+| Workflows | Live verified for one | "Monthly report due" ran by itself on 1 Dec (5 runs, 0 failures). The other five have had no event yet |
+| Monthly report drafts | Implemented, verification pending | Drafted from Analytics and Search Console from the 3rd of each month. November's numbers were read live on 1 Dec; the first drafts are due 3 Dec |
+| Business Profile | Blocked on access | Google approved the API (checked 1 Dec). The service account manages no profile yet: it has to be added as Manager on each one |
+| Google Ads | Live verified, no data | Account 302-610-1423 reads as enabled with 0 campaigns |
+| Outreach sending | Off by the owner's decision | 17 drafts wait for approval; `OUTREACH_LIVE_SENDING` is not set |
+| Email campaigns | Locked to the test inbox | Allowed-recipient list |
+| Leads inbox | Implemented, verification pending | No site form posts to its intake address yet |
+| Deals, invoices, contacts | Fixture verified | No real record yet |
+| Backup | Copy verified, restore not exercised | `npm run data:backup` writes every table to `backups/` and reads it back |
+| Ecommerce, Meta, TikTok, Stripe, Calendly, Mailchimp | Pending | Credential slots only |
+| OpenClaw, Hermes, Atomic | Not built | No such runtime is connected |
+
 Branch `production-readiness`. Statuses used here, and nowhere mixed:
 
 - **Live verified** — observed against the real site / provider / database in the live scope

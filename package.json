@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "data:audit-demo": "tsx scripts/demo-data.ts",
     "data:clean-demo": "tsx scripts/demo-data.ts --clean",
+    "data:backup": "tsx --env-file=.env scripts/backup-data.ts",
     "auth:reset-founder": "tsx scripts/reset-founder-password.ts",
     "pilots": "tsx scripts/run-pilots.ts",
     "db:generate": "prisma generate",
