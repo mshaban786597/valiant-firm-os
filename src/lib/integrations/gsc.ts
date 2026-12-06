@@ -117,7 +117,8 @@ export async function gscQuery(input: {
   endDate: string;
   /** "query_page" returns each query with the page that ranked for it (key = "query\tpage"). */
   /** "query_date" returns each query per day (key = "YYYY-MM-DD\tquery"). */
-  dimension: "query" | "page" | "query_page" | "query_date" | null;
+  /** "date" returns the site total for each day (key = "YYYY-MM-DD"). */
+  dimension: "query" | "page" | "query_page" | "query_date" | "date" | null;
   searchType?: string;
   rowLimit?: number;
   maxRows?: number;

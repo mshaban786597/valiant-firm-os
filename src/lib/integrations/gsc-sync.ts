@@ -118,6 +118,9 @@ export async function syncGscProperty(
   // Which page ranks for which query: the basis for "which page to work on".
   const queryPages = await gscQuery({ ...base, dimension: "query_page" });
   if (!queryPages.ok) return fail(queryPages.state, queryPages.detail);
+  // The site total for each day: the basis for the 3, 7 and 15 day figures.
+  const days = await gscQuery({ ...base, dimension: "date" });
+  if (!days.ok) return fail(days.state, days.detail);
   // Daily position per query: the basis for rank tracking.
   const queryDays = await gscQuery({ ...base, dimension: "query_date" });
   if (!queryDays.ok) return fail(queryDays.state, queryDays.detail);
@@ -136,6 +139,7 @@ export async function syncGscProperty(
     { dimension: "query", rows: queries.data },
     { dimension: "page", rows: pages.data },
     { dimension: "query_page", rows: queryPages.data },
+    { dimension: "date", rows: days.data.filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.key)) },
   ];
 
   // Replace this exact period atomically: a replay yields the same rows.

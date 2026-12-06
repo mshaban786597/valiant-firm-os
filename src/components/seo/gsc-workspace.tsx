@@ -13,8 +13,9 @@ export type GscRow = {
   siteUrl: string;
   clientName: string | null;
   verified: boolean;
-  clicks28d: number;
-  impressions28d: number;
+  /** Figures for the chosen period. Null when the daily totals for it are not stored yet. */
+  clicks: number | null;
+  impressions: number | null;
   avgPosition: number | null;
   keywordCount: number;
   lastSyncAt: string | null;
@@ -33,9 +34,12 @@ type ClientOption = { id: string; businessName: string };
 export function GscWorkspace({
   properties,
   clients,
+  days = 28,
 }: {
   properties: GscRow[];
   clients: ClientOption[];
+  /** Length of the period the figures cover, for the column heading. */
+  days?: number;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -84,7 +88,7 @@ export function GscWorkspace({
               <tr>
                 <th className="px-4 py-3">Site</th>
                 <th className="px-4 py-3">Client</th>
-                <th className="px-4 py-3">Clicks (28d)</th>
+                <th className="px-4 py-3">Clicks ({days}d)</th>
                 <th className="px-4 py-3">Impressions</th>
                 <th className="px-4 py-3">CTR</th>
                 <th className="px-4 py-3">Avg pos</th>
@@ -103,8 +107,8 @@ export function GscWorkspace({
                     </div>
                   </td>
                   <td className="px-4 py-3 text-muted">{p.clientName ?? "—"}</td>
-                  <td className="px-4 py-3">{p.clicks28d.toLocaleString()}</td>
-                  <td className="px-4 py-3">{p.impressions28d.toLocaleString()}</td>
+                  <td className="px-4 py-3">{p.clicks != null ? p.clicks.toLocaleString() : "—"}</td>
+                  <td className="px-4 py-3">{p.impressions != null ? p.impressions.toLocaleString() : "—"}</td>
                   <td className="px-4 py-3">{p.ctrPct != null ? `${p.ctrPct.toFixed(1)}%` : "—"}</td>
                   <td className="px-4 py-3">{p.avgPosition != null ? p.avgPosition.toFixed(1) : "—"}</td>
                   <td className="px-4 py-3 text-xs">
