@@ -11,24 +11,31 @@ import type { HealthRiskOutput } from "@/lib/schemas/health-risk";
 import { healthRiskOutputSchema } from "@/lib/schemas/health-risk";
 import type { z } from "zod";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
-import { claudeCostUsd, claudeText, extractJson, type ClaudeEffort } from "@/lib/ai/claude";
+import { claudeCostUsd, claudeText, extractJson, type ClaudeEffort, type ClaudeImage } from "@/lib/ai/claude";
 
-async function anthropicJson(system: string, user: string, effort: ClaudeEffort, schema: z.ZodType) {
+/** What a call may add to the plain text: pictures to look at, and a model other than the usual one. */
+export interface AiExtras {
+  images?: ClaudeImage[];
+  model?: string;
+}
+
+async function anthropicJson(system: string, user: string, effort: ClaudeEffort, schema: z.ZodType, extras: AiExtras = {}) {
   // The reply is constrained to the same schema it is checked against below.
   const jsonSchema = zodOutputFormat(schema).schema as Record<string, unknown>;
-  const reply = await claudeText({ system, user, effort, jsonSchema });
+  const reply = await claudeText({ system, user, effort, jsonSchema, images: extras.images, model: extras.model });
   if (!reply || !reply.ok) return null;
   const json = extractJson(reply.text);
   if (json === null) return null;
   return {
     json,
+    model: reply.model,
     tokensUsed: reply.inputTokens + reply.outputTokens,
     costEstimate: claudeCostUsd(reply.model, reply.inputTokens, reply.outputTokens),
   };
 }
 
-async function llmJson(system: string, user: string, schema: z.ZodType, effort: ClaudeEffort = "medium") {
-  const claude = await anthropicJson(system, user, effort, schema);
+async function llmJson(system: string, user: string, schema: z.ZodType, effort: ClaudeEffort = "medium", extras: AiExtras = {}) {
+  const claude = await anthropicJson(system, user, effort, schema, extras);
   if (claude) return { provider: "anthropic" as const, ...claude };
   return null;
 }
@@ -43,12 +50,13 @@ export async function aiStructured<T>(
   user: string,
   schema: z.ZodType<T>,
   effort: ClaudeEffort = "medium",
-): Promise<{ provider: "anthropic"; value: T; tokensUsed?: number; costEstimate?: number } | null> {
-  const got = await llmJson(system, user, schema, effort);
+  extras: AiExtras = {},
+): Promise<{ provider: "anthropic"; value: T; model?: string; tokensUsed?: number; costEstimate?: number } | null> {
+  const got = await llmJson(system, user, schema, effort, extras);
   if (!got) return null;
   const parsed = schema.safeParse(got.json);
   if (!parsed.success) return null;
-  return { provider: got.provider, value: parsed.data, tokensUsed: got.tokensUsed, costEstimate: got.costEstimate };
+  return { provider: got.provider, value: parsed.data, model: got.model, tokensUsed: got.tokensUsed, costEstimate: got.costEstimate };
 }
 
 export async function aiLeadScoreJson(

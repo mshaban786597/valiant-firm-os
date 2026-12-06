@@ -157,6 +157,7 @@ model Organization {
   monitorChecks            MonitorCheck[]
   incidents                Incident[]
   leadEvidence             LeadEvidence[]
+  leadScreenshots          LeadScreenshot[]
   outreachSends            OutreachSend[]
   suppressions             Suppression[]
   outreachReplies          OutreachReply[]
@@ -281,17 +282,22 @@ model Lead {
   createdAt         DateTime   @default(now())
   updatedAt         DateTime   @updatedAt
 
-  isDemo           Boolean           @default(false)
-  evidence         LeadEvidence[]
-  sends            OutreachSend[]
-  replies          OutreachReply[]
-  meetings         Meeting[]
+  isDemo            Boolean           @default(false)
+  evidence          LeadEvidence[]
+  screenshots       LeadScreenshot[]
+  sends             OutreachSend[]
+  replies           OutreachReply[]
+  meetings          Meeting[]
   // Why this prospect was picked: low_organic_rank | low_maps_rank | weak_website | manual
-  outreachCategory String?
-  organization     Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  scores           LeadScore[]
-  outreach         OutreachMessage[]
-  deals            Deal[]
+  outreachCategory  String?
+  // When the Researcher last finished its review of this business's website.
+  researchedAt      DateTime?
+  // Set while a review is being written, so two runs never take the same lead.
+  researchClaimedAt DateTime?
+  organization      Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  scores            LeadScore[]
+  outreach          OutreachMessage[]
+  deals             Deal[]
 
   @@index([organizationId])
   @@index([status])
@@ -1817,4 +1823,25 @@ model OAuthConnection {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@unique([organizationId, provider])
+}
+
+/// A picture of a lead's home page, taken by Google's page test for the
+/// Researcher's design review. One per view; a new review replaces it.
+model LeadScreenshot {
+  id             String   @id @default(uuid())
+  organizationId String
+  leadId         String
+  view           String // desktop | mobile
+  kind           String // top (the top of the whole page) | thumb (the small first screen)
+  mediaType      String
+  width          Int
+  height         Int
+  data           Bytes
+  takenAt        DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  lead         Lead         @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@unique([leadId, view])
+  @@index([organizationId])
 }

@@ -1,10 +1,11 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireApiOrg } from "@/lib/api-org";
 import { decideAction } from "@/lib/team/act";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 120;
 
 const bodySchema = z.object({ runId: z.string().uuid(), decision: z.enum(["confirm", "cancel"]) });
 
@@ -21,5 +22,7 @@ export async function POST(req: Request) {
 
   const result = await decideAction(org.organizationId, parsed.data.runId, parsed.data.decision, { id: org.userId, role: org.session.role });
   if (!result.ok) return NextResponse.json({ error: result.message }, { status: 409 });
+  // A search that found prospects, or a draft for a lead not reviewed yet: the reviews go on after this answer.
+  if (result.background) after(result.background);
   return NextResponse.json({ ok: true, message: result.message });
 }

@@ -4,11 +4,13 @@ import { notFound } from "next/navigation";
 import { PageShell } from "@/components/layout/page-shell";
 import { LeadActions } from "@/components/leads/lead-actions";
 import { LeadDetailCrud } from "@/components/leads/lead-detail-crud";
+import { LeadResearchCard } from "@/components/leads/lead-research-card";
 import { ScoreBadge } from "@/components/ui/score-badge";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { mapLeadToScoreInput } from "@/lib/mappers/lead";
 import { prisma } from "@/lib/prisma";
 import { requireSessionOrg } from "@/lib/session-org";
+import { latestResearch, leadPeriod } from "@/lib/team/researcher";
 
 export default async function LeadDetailPage(
   props: {
@@ -26,6 +28,17 @@ export default async function LeadDetailPage(
   if (!lead) notFound();
 
   const payload = mapLeadToScoreInput(lead);
+  const [review, shots, lastEmail] = await Promise.all([
+    latestResearch(organizationId, lead.id),
+    prisma.leadScreenshot.findMany({ where: { organizationId, leadId: lead.id }, select: { view: true, width: true, height: true } }),
+    prisma.agentRun.findFirst({
+      where: { organizationId, agent: "email_writer", period: leadPeriod(lead.id) },
+      orderBy: { createdAt: "desc" },
+      select: { headline: true, createdAt: true, status: true, output: true },
+    }),
+  ]);
+  // A run that only says why no email was written is shown as that, without a link to a draft.
+  const emailWritten = !!lastEmail && lastEmail.status === "ok" && !!(lastEmail.output as { approvalId?: string } | null)?.approvalId;
 
   return (
     <PageShell title={lead.businessName}>
@@ -129,6 +142,14 @@ export default async function LeadDetailPage(
           </div>
         </div>
       </div>
+
+      <LeadResearchCard
+        leadId={lead.id}
+        hasWebsite={!!lead.websiteUrl}
+        review={review ? { createdAt: review.createdAt, provider: review.provider, output: review.output } : null}
+        shots={shots}
+        email={lastEmail ? { headline: lastEmail.headline, createdAt: lastEmail.createdAt, ok: emailWritten } : null}
+      />
 
       <div className="rounded-xl border border-card-border bg-card p-4">
         <div className="text-xs font-semibold uppercase tracking-[0.14em] text-muted">

@@ -81,10 +81,34 @@ function fail(model: string, reason: string): ClaudeResult {
   return { ok: false, model, reason };
 }
 
+/** A picture given to the model with the request (a screenshot of a website). */
+export interface ClaudeImage {
+  mediaType: "image/jpeg" | "image/png" | "image/webp";
+  /** The file's bytes in base64, without a "data:" prefix. */
+  base64: string;
+  /** One line said before the picture, so the model knows what it is looking at. */
+  label?: string;
+}
+
+/**
+ * The model for work where the writing itself is the product (an email a
+ * business owner will read, a website review). ANTHROPIC_SENIOR_MODEL names
+ * it; unset, it is Claude Sonnet. An ordinary call keeps ANTHROPIC_MODEL.
+ */
+export const DEFAULT_SENIOR_MODEL = "claude-sonnet-5-5";
+export function seniorModel(env: Env = process.env): string {
+  const id = (env.ANTHROPIC_SENIOR_MODEL ?? "").trim();
+  return id.startsWith("claude-") && !RETIRED_MODELS.has(id) ? id : DEFAULT_SENIOR_MODEL;
+}
+
 export async function claudeText(opts: {
   system: string;
   user: string;
   effort?: ClaudeEffort;
+  /** Pictures to look at, placed before the text. */
+  images?: ClaudeImage[];
+  /** Use this model instead of ANTHROPIC_MODEL. If the key may not use it, the call is made again with the usual one. */
+  model?: string;
   /**
    * JSON schema the reply must follow. With it the provider only produces
    * valid JSON of that shape, so a reply cannot arrive malformed.
@@ -96,13 +120,18 @@ export async function claudeText(opts: {
   const apiKey = env.ANTHROPIC_API_KEY?.trim();
   if (!apiKey) return null;
 
-  const model = resolveModel(env.ANTHROPIC_MODEL);
+  const usual = resolveModel(env.ANTHROPIC_MODEL);
+  const model = opts.model?.startsWith("claude-") ? opts.model : usual;
   const client = new Anthropic({ apiKey, timeout: 90_000, maxRetries: 1 });
+  const pictures = (opts.images ?? []).flatMap((img) => [
+    ...(img.label ? [{ type: "text" as const, text: img.label }] : []),
+    { type: "image" as const, source: { type: "base64" as const, media_type: img.mediaType, data: img.base64 } },
+  ]);
   const request = {
     model,
     max_tokens: 16000,
     system: opts.system,
-    messages: [{ role: "user" as const, content: opts.user }],
+    messages: [{ role: "user" as const, content: pictures.length ? [...pictures, { type: "text" as const, text: opts.user }] : opts.user }],
     output_config: {
       effort: opts.effort ?? "medium",
       ...(opts.jsonSchema ? { format: { type: "json_schema" as const, schema: opts.jsonSchema } } : {}),
@@ -135,6 +164,10 @@ export async function claudeText(opts: {
       outputTokens: message.usage.output_tokens,
     };
   } catch (err) {
+    // A key that may not use the asked-for model still gets an answer, from the usual one.
+    if (model !== usual && (err instanceof Anthropic.PermissionDeniedError || err instanceof Anthropic.NotFoundError)) {
+      return claudeText({ ...opts, model: undefined });
+    }
     return fail(model, failureReason(err, model));
   }
 }

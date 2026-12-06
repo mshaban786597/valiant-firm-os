@@ -1,9 +1,10 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { telemetry } from "@/lib/telemetry";
 import { notify } from "@/lib/notifications/dispatch";
 import { processDueSends, reconcileSends } from "@/lib/outreach/engine";
 import { outreachRunAlerts } from "@/lib/outreach/run-alerts";
+import { prospectLine, prospectTick } from "@/lib/team/prospect-work";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,6 +13,9 @@ export const maxDuration = 60;
 /**
  * Send approved outreach emails that are due (live scope only) and reconcile
  * any send left unclear by a restart. CRON_SECRET-gated.
+ *
+ * After it has answered, the Researcher and the Email Writer take one waiting
+ * lead: a review and a draft for approval. That part sends nothing.
  */
 export async function GET(req: Request) {
   const secret = process.env.CRON_SECRET;
@@ -48,6 +52,10 @@ export async function GET(req: Request) {
   await telemetry.info({
     source: "cron.process-outreach",
     message: `Outreach: ${totals.sent} sent, ${totals.canceled} canceled, ${totals.heldDailyLimit} held for the daily allowance, ${totals.needsReconcile} need reconcile`,
+  });
+  after(async () => {
+    const line = prospectLine(await prospectTick());
+    if (line) await telemetry.info({ source: "cron.prospects", message: line });
   });
   return NextResponse.json({ success: true, ...totals });
 }

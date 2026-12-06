@@ -20,10 +20,14 @@ const db = vi.hoisted(() => ({
 }));
 const ai = vi.hoisted(() => ({ aiStructured: vi.fn() }));
 const daily = vi.hoisted(() => ({ reviewOpenWork: vi.fn(), gatherBriefFacts: vi.fn() }));
+const prospects = vi.hoisted(() => ({
+  gatherProspectFacts: vi.fn(async () => ({ prospects: { waitingForReview: 0, waitingForEmail: 0, reviewedTotal: 0, outreachDraftsWaiting: 0, latestReviews: [] }, team: [] })),
+}));
 
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
 vi.mock("@/lib/ai/llm-json", () => ai);
 vi.mock("@/lib/team/daily", () => daily);
+vi.mock("@/lib/team/prospect-facts", () => prospects);
 
 import { answerQuestion, askGate, gatherAssistantFacts } from "@/lib/team/ask";
 import {
@@ -97,6 +101,7 @@ const facts: AssistantFacts = {
   openSiteIssues: [{ issue: "Security headers: Missing HSTS", severity: "WARNING", daysOpen: 19, fixNote: null }],
   money: { monthlyFeesTotal: 1700, clientsWithoutMonthlyFee: [], invoicesRecorded: false, unpaidInvoices: 0, overdueInvoices: 0, overdueAmount: 0 },
   leads: { total: 29, notScored: 0, best: [{ business: "Acme Roofing", score: 82, status: "Scored" }] },
+  prospects: { waitingForReview: 4, waitingForEmail: 1, reviewedTotal: 25, outreachDraftsWaiting: 17, latestReviews: [{ business: "Acme Roofing", reviewedOn: "2026-12-06", design: "Dated", speedOnPhone: 36, mainProblems: ["The home page is slow on a phone"], emailFound: true }] },
   team: [{ agent: "Account Manager", lastWorkedOn: "2026-12-06", lastDid: "17 approvals are waiting." }],
 };
 
@@ -360,7 +365,7 @@ describe("Assistant: the facts it reads", () => {
     for (const t of [db.client, db.site, db.gscProperty, db.ga4Property, db.task, db.report, db.incident, db.lead, db.approvalRequest, db.agentRun]) {
       expect(t.findMany.mock.calls[0]![0].where.organizationId).toBe("org-1");
     }
-    expect(db.agentRun.findMany.mock.calls[0]![0].where.agent).toEqual({ not: "assistant" });
+    expect(db.agentRun.findMany.mock.calls[0]![0].where.agent).toEqual({ notIn: ["assistant", "researcher", "email_writer"] });
   });
 
   it("says a client has no numbers rather than zero when nothing is connected", async () => {

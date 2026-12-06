@@ -45,11 +45,23 @@ never run `npm run pilots` or `npm run db:seed:demo` against it, and no sample d
     (only to TELEGRAM_CHAT_ID and ALERT_EMAIL_TO, never an address from a request);
     `GET /api/team/report`. Approve/reject goes through `lib/approvals/decide.ts`, the same
     code as the page's button; by voice it refuses to approve outreach while live sending is on.
+    Prospects: the Researcher (`research.ts` pure + `researcher.ts` runner) reviews one lead's
+    website with `research/*` and saves a dossier; the Email Writer (`email-writing.ts` pure +
+    `email-writer.ts` runner) writes one email per lead from that dossier and leaves it PENDING
+    in Review & Approvals. It never schedules or sends. Both use the senior model
+    (`ANTHROPIC_SENIOR_MODEL`). `prospect-work.ts` is the queue (one lead per call,
+    `prospectTick`); `dispatch.ts` lets the Assistant put an agent to work (`run_agent`), and
+    `find_prospects` searches after the owner's yes. Work that takes minutes is returned as
+    `background` and run with `after()` by the route.
+  - `research/*` — what the Researcher measures: `site-audit.ts` (findings, each "measured"
+    or "source"), `crawl.ts` (a few pages of one site), `psi.ts` (Google's speed test),
+    `screenshot.ts` (pictures, kept in `LeadScreenshot`, never in `AgentRun.facts`). A finding
+    that could not be confirmed never reaches the Email Writer.
   - `telegram/*` — the alerts bot answering questions: `POST /api/telegram/webhook`
     (secret-gated, only the alerts chat is answered), voice notes via Google Speech-to-Text.
   - `audit.ts`, `telemetry.ts`, `api-logger.ts` — audit + observability.
 - `src/lib/schemas/*` — Zod input/output schemas. `src/components/ui/*` — shared UI.
-- `prisma/schema.prisma` — 68 models. `prisma/seed.ts` (system-only, production-safe),
+- `prisma/schema.prisma` — 69 models. `prisma/seed.ts` (system-only, production-safe),
   `prisma/seed-demo.ts` (dev sample data). `tests/*` — vitest. `e2e/*` — Playwright.
   `scripts/*` — data + auth ops.
 
@@ -104,7 +116,8 @@ Health check: `GET /api/health` reports server/db/schema/authConfigured (no secr
 Hostinger cron jobs call secret-gated `/api/cron/*` endpoints (list in
 `docs/PRODUCTION_READINESS.md`). The 15-minute `run-monitors` tick also fires the
 "report due" trigger, sends the daily site report (from 04:00 UTC) and, from the 3rd of
-the month, drafts last month's client reports. Email to prospects stays off unless
+the month, drafts last month's client reports. `run-monitors` and `process-outreach` each
+work on one prospect per call after responding (website review, then the email draft). Email to prospects stays off unless
 `OUTREACH_LIVE_SENDING` is set; campaigns are locked to the allowed recipient list.
 
 ## Adding a feature (checklist)

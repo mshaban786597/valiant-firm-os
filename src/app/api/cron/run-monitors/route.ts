@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { telemetry } from "@/lib/telemetry";
 import { isMonitorDue } from "@/lib/monitoring/fingerprint";
@@ -7,6 +7,7 @@ import { fireReportDue } from "@/lib/automations/scheduled";
 import { sendDailyDigest } from "@/lib/monitoring/daily-digest";
 import { draftDueMonthlyReports } from "@/lib/reports/draft-due";
 import { EMPTY_TICK, runTeamTick, tickLine } from "@/lib/team/tick";
+import { prospectLine, prospectTick } from "@/lib/team/prospect-work";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -99,6 +100,12 @@ export async function GET(req: Request) {
   const team = drafts.drafted > 0 ? EMPTY_TICK : await runTeamTick().catch(() => EMPTY_TICK);
   const teamLine = tickLine(team);
   if (teamLine) await telemetry.info({ source: "cron.ai-team", message: teamLine });
+
+  // One prospect takes about a minute (its website is read and tested), so it is worked on after this answer.
+  after(async () => {
+    const line = prospectLine(await prospectTick());
+    if (line) await telemetry.info({ source: "cron.prospects", message: line });
+  });
 
   return NextResponse.json({
     success: true,

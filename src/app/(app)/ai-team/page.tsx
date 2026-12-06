@@ -15,6 +15,8 @@ import { LEVEL_LABEL, type HealthLevel, type HealthSignal, type HealthWords } fr
 import { ADVICE_TEXT, optionNumbers } from "@/lib/team/content-plan";
 import type { PlanOutput } from "@/lib/team/content-planner";
 import { reviewOpenWork } from "@/lib/team/daily";
+import { reviewLine } from "@/lib/team/prospect-facts";
+import { prospectStatus } from "@/lib/team/prospect-work";
 import type { FixPlan } from "@/lib/team/site-fix";
 import { TEAM, teamAgent } from "@/lib/team/roster";
 import type { SeoAnalysis, SeoFacts } from "@/lib/team/seo-analysis";
@@ -45,7 +47,7 @@ export default async function AiTeamPage() {
   const since = thirtyDaysAgo();
 
   // The Assistant's questions are counted in the totals but kept out of the work list, which they would bury.
-  const [recent, lastQuestion, monthly, clients, review, lastReport, lastOutreach] = await Promise.all([
+  const [recent, lastQuestion, monthly, clients, review, lastReport, lastOutreach, prospects] = await Promise.all([
     prisma.agentRun.findMany({
       where: { organizationId, agent: { not: "assistant" } },
       orderBy: { createdAt: "desc" },
@@ -64,6 +66,7 @@ export default async function AiTeamPage() {
     // Two agents worked before their runs were listed here; their own records say when.
     prisma.report.findFirst({ where: { organizationId, isDemo: false, kind: "monthly" }, orderBy: { createdAt: "desc" }, select: { month: true, createdAt: true, client: { select: { businessName: true } } } }),
     prisma.approvalRequest.findFirst({ where: { organizationId, isDemo: false, kind: "outreach_email" }, orderBy: { createdAt: "desc" }, select: { title: true, createdAt: true } }),
+    prospectStatus(organizationId),
   ]);
 
   const latest = (agent: string, clientId?: string) => recent.find((r) => r.agent === agent && r.status === "ok" && (clientId === undefined || r.clientId === clientId));
@@ -81,6 +84,15 @@ export default async function AiTeamPage() {
   const totalRuns = monthly.reduce((n, m) => n + m._count, 0);
   const totalTasks = monthly.reduce((n, m) => n + (m._sum.tasksCreated ?? 0), 0);
   const failed = recent.filter((r) => r.status === "failed" && r.createdAt >= since);
+
+  // The Researcher's latest review of each lead, newest first.
+  const reviewedLeads: Record<string, true> = {};
+  const reviews = recent.flatMap((r) => {
+    const line = r.agent === "researcher" && r.status === "ok" ? reviewLine(r.output, r.createdAt) : null;
+    if (!line || reviewedLeads[line.leadId]) return [];
+    reviewedLeads[line.leadId] = true;
+    return [{ ...line, at: r.createdAt }];
+  });
 
   // The Site Technician's notes, newest first.
   const notes = recent.filter((r) => r.agent === "site_technician" && r.status === "ok");
@@ -107,7 +119,7 @@ export default async function AiTeamPage() {
       }
     >
       <div className="rounded-xl border border-card-border bg-card p-4 text-sm text-muted">
-        Nine agents work on a schedule, and the Assistant answers when you ask. They read what the tool has stored, write
+        Eleven agents work on a schedule, and the Assistant answers when you ask. They read what the tool has stored, write
         analysis, plans, drafts, tasks and alerts inside the tool, and tell you on the alert channels. The scheduler gives
         them a turn every 15 minutes; <span className="font-semibold text-foreground">Run the team now</span> does whatever
         is due at once.{" "}
@@ -273,6 +285,59 @@ export default async function AiTeamPage() {
           )}
         </section>
       </div>
+
+      <section className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="section-title">Prospects: website reviews and outreach drafts</h2>
+          <RunAgentButton label="Work on prospects now" busyLabel="Starting…" body={{ agent: "prospects" }} />
+        </div>
+        <p className="text-xs text-muted">
+          The Sales Agent finds businesses that rank low on Google. The Researcher then reviews each one&apos;s website (ranking, speed, SEO, how dated the
+          design looks, the email address it publishes) and the Email Writer writes that business its own email from the review. One lead is taken every
+          few minutes on the schedule. Every email stops in <Link href="/approvals" className="underline">Review &amp; Approvals</Link>; none is sent before
+          your yes.
+        </p>
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+          <KpiCard label="Waiting for a review" value={String(prospects.toReview)} hint="Leads with a website, not reviewed yet" />
+          <KpiCard label="Websites reviewed" value={String(prospects.reviewed)} hint="Each review is on the lead's own page" />
+          <KpiCard label="Waiting for an email" value={String(prospects.toWrite)} hint="Reviewed, has an address, no draft yet" />
+          <KpiCard label="Drafts for your approval" value={String(prospects.draftsWaiting)} hint="Nothing is sent before your yes" />
+        </div>
+        {reviews.length === 0 ? (
+          <EmptyState title="No website reviewed yet" description="The Researcher starts on the leads that have a website, best score first, one every few minutes." />
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-card-border bg-card shadow-card">
+            <table className="w-full border-collapse text-sm">
+              <thead className="bg-background/40 text-left text-xs uppercase tracking-wide text-muted">
+                <tr>
+                  <th className="px-4 py-3">Lead</th>
+                  <th className="px-4 py-3">Reviewed</th>
+                  <th className="px-4 py-3 text-right">Phone speed</th>
+                  <th className="px-4 py-3">Design</th>
+                  <th className="px-4 py-3">Main problem</th>
+                  <th className="px-4 py-3">Email found</th>
+                </tr>
+              </thead>
+              <tbody>
+                {reviews.slice(0, 10).map((r) => (
+                  <tr key={r.leadId} className="border-t border-card-border">
+                    <td className="px-4 py-3">
+                      <Link href={`/leads/${r.leadId}`} className="font-semibold text-valiant hover:underline">
+                        {r.business}
+                      </Link>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-xs text-muted">{when(r.at)}</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right">{r.speedOnPhone === null ? "—" : `${r.speedOnPhone} / 100`}</td>
+                    <td className="whitespace-nowrap px-4 py-3">{r.design}</td>
+                    <td className="px-4 py-3">{r.mainProblems[0] ?? "No serious problem found"}</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-xs text-muted">{r.emailFound ? "Yes" : "Not on the site"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       <section className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">

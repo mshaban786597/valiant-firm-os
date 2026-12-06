@@ -4,6 +4,8 @@ import { matchClient } from "@/lib/team/actions";
 import { LEVEL_LABEL, type HealthLevel, type HealthSignal } from "@/lib/team/client-health";
 import type { PlanOutput } from "@/lib/team/content-planner";
 import { REPORT_LABEL, columns, hostOf, speedFromDetail, type ReportKind, type ReportTable } from "@/lib/team/reports";
+import { VERDICT_LABEL } from "@/lib/team/research";
+import type { ResearchOutput } from "@/lib/team/researcher";
 
 /**
  * The rows of each report the Assistant can make, read from what the tool
@@ -227,6 +229,37 @@ export async function loadReport(organizationId: string, kind: ReportKind, clien
           ];
         }),
         emptyText: "No client.",
+      },
+    ]);
+  }
+
+  if (kind === "prospect_research") {
+    const reviews = await prisma.agentRun.findMany({ where: { organizationId, agent: "researcher", status: "ok" }, select: { output: true, createdAt: true }, orderBy: { createdAt: "desc" }, take: 300 });
+    const seen: Record<string, true> = {};
+    const latest = reviews.flatMap((r) => {
+      const out = r.output as unknown as Partial<ResearchOutput> | null;
+      if (!out?.dossier || !out.leadId || seen[out.leadId]) return [];
+      seen[out.leadId] = true;
+      return [{ out: out as ResearchOutput, on: r.createdAt.toISOString().slice(0, 10) }];
+    });
+    const found = await prisma.lead.findMany({ where: { organizationId, id: { in: latest.map((l) => l.out.leadId) } }, select: { id: true, city: true, state: true, email: true } });
+    return table(REPORT_LABEL[kind], [`Websites of leads the Researcher has reviewed: ${latest.length}, newest first.`, "Speed is the score out of 100 in Google's speed test on a phone. A dash means the test did not run."], [
+      {
+        heading: "Reviews",
+        columns: columns([["Business", 104], ["Place", 66], ["Reviewed", 50], ["Speed", 34, "right"], ["Design", 62], ["Main problem", 122], ["Email", 85]]),
+        rows: latest.map(({ out, on }) => {
+          const lead = found.find((l) => l.id === out.leadId);
+          return [
+            out.business,
+            [lead?.city, lead?.state].filter(Boolean).join(", ") || "-",
+            on,
+            out.scores?.speedOnPhone == null ? "-" : String(out.scores.speedOnPhone),
+            VERDICT_LABEL[out.dossier.design.verdict] ?? "-",
+            out.dossier.problems.find((p) => p.basis !== "unconfirmed")?.title ?? "No serious problem found",
+            lead?.email ?? "-",
+          ];
+        }),
+        emptyText: "No lead's website has been reviewed yet.",
       },
     ]);
   }

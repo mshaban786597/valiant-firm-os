@@ -10,13 +10,15 @@ const db = vi.hoisted(() => ({
   aiLog: { create: vi.fn() },
 }));
 const engine = vi.hoisted(() => ({ startSequence: vi.fn(), processDueSends: vi.fn(), providerFor: vi.fn(), recipientAllowed: vi.fn(), liveSendingEnabled: vi.fn() }));
-const drafts = vi.hoisted(() => ({ queueOutreachDraft: vi.fn() }));
+const work = vi.hoisted(() => ({ draftForLead: vi.fn(), findProspects: vi.fn() }));
+const search = vi.hoisted(() => ({ resolveSerpProvider: vi.fn() }));
 const planner = vi.hoisted(() => ({ acceptPlannedBrief: vi.fn(), decidePlanOption: vi.fn() }));
 const checker = vi.hoisted(() => ({ settleTask: vi.fn() }));
 
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
 vi.mock("@/lib/outreach/engine", () => engine);
-vi.mock("@/lib/prospecting/drafts", () => drafts);
+vi.mock("@/lib/team/prospect-work", () => work);
+vi.mock("@/lib/prospecting/run-target", () => search);
 vi.mock("@/lib/team/content-planner", () => planner);
 vi.mock("@/lib/team/task-check", () => checker);
 
@@ -31,7 +33,7 @@ const outreach = (id: string, name: string) => ({ id, title: `Outreach email →
 const waiting = [outreach("a1", "PRO Roofing"), outreach("a2", "Best Choice Roofing"), outreach("a3", "Sentinel Fencing"), { id: "a4", title: "Fix: add security headers", kind: "fix", payload: null }];
 
 function reset() {
-  for (const group of [db, { engine }, { drafts }, { planner }, { checker }]) for (const table of Object.values(group)) for (const fn of Object.values(table)) (fn as ReturnType<typeof vi.fn>).mockReset();
+  for (const group of [db, { engine }, { work }, { search }, { planner }, { checker }]) for (const table of Object.values(group)) for (const fn of Object.values(table)) (fn as ReturnType<typeof vi.fn>).mockReset();
   db.approvalRequest.findMany.mockResolvedValue(waiting);
   db.approvalRequest.updateMany.mockResolvedValue({ count: 1 });
   db.approvalRequest.update.mockResolvedValue({});
@@ -219,18 +221,80 @@ describe("an outreach draft for a lead, by voice", () => {
     if (!p?.ok) throw new Error("expected a proposal");
     const stored = () => db.agentRun.findFirst.mockResolvedValue({ id: "run1", output: { pendingAction: p.pending } });
 
+    // The lead has a review: the Email Writer writes at once.
     stored();
-    drafts.queueOutreachDraft.mockResolvedValue({ ok: true, approvalId: "a9", category: "weak_website", subject: "A question about your website", created: true });
-    expect(await decideAction("org1", "run1", "confirm", founder, now)).toEqual({ ok: true, message: 'Drafted an outreach email for Sentinel Fencing: "A question about your website". It is waiting in Review & Approvals; nothing was sent.' });
-    expect(drafts.queueOutreachDraft).toHaveBeenCalledWith({ organizationId: "org1", leadId: "l1", requestedBy: "user1" });
+    const written = 'The Email Writer wrote an outreach email for Sentinel Fencing: "A question about your website". It is waiting in Review & Approvals; nothing was sent.';
+    work.draftForLead.mockResolvedValue({ ok: true, approvalId: "a9", message: written });
+    expect(await decideAction("org1", "run1", "confirm", founder, now)).toEqual({ ok: true, message: written });
+    expect(work.draftForLead).toHaveBeenCalledWith("org1", "l1", "user1", now);
+
+    // No review yet: the review and the email go on after the answer, and are not run here.
+    stored();
+    const background = vi.fn();
+    work.draftForLead.mockResolvedValue({ ok: true, message: "The Researcher is reviewing Sentinel Fencing's website now.", background });
+    const started = await decideAction("org1", "run1", "confirm", founder, now);
+    expect(started).toMatchObject({ ok: true, message: "The Researcher is reviewing Sentinel Fencing's website now." });
+    expect(started.background).toBe(background);
+    expect(background).not.toHaveBeenCalled();
 
     stored();
-    drafts.queueOutreachDraft.mockResolvedValue({ ok: true, approvalId: "a9", category: "x", subject: "s", created: false });
-    expect((await decideAction("org1", "run1", "confirm", founder, now)).message).toBe("A draft for Sentinel Fencing is already waiting in Review & Approvals.");
-
-    stored();
-    drafts.queueOutreachDraft.mockResolvedValue({ ok: false, reason: "suppressed" });
+    work.draftForLead.mockResolvedValue({ ok: false, message: "Sentinel Fencing is on the do-not-email list, so no email was drafted." });
     expect(await decideAction("org1", "run1", "confirm", founder, now)).toEqual({ ok: false, message: "Sentinel Fencing is on the do-not-email list, so no email was drafted." });
+  });
+});
+
+describe("finding new prospects, by voice", () => {
+  beforeEach(() => {
+    search.resolveSerpProvider.mockReset().mockResolvedValue({ name: "ubersuggest", search: vi.fn() });
+    work.findProspects.mockReset();
+    db.agentRun.update.mockResolvedValue({});
+    db.auditLog.create.mockResolvedValue({});
+  });
+
+  it("proposes the search it understood, and asks for what is missing", async () => {
+    const p = await prepareAction("org1", act({ type: "find_prospects", keyword: "roof repair", niche: "Roofing", city: "Tampa", state: "FL" }), founder, now);
+    expect(p).toMatchObject({
+      ok: true,
+      pending: { title: 'Find new prospects: "roof repair" in Tampa, FL', lines: ["Google search: roof repair", "Place: Tampa, FL", "Kind of business: Roofing"], data: { kind: "find_prospects", keyword: "roof repair", niche: "Roofing", city: "Tampa", state: "FL" } },
+    });
+    expect(p?.ok && p.pending.warning).toContain("nothing is sent");
+
+    // The kind of business stands in for the search when only that was said.
+    expect(await prepareAction("org1", act({ type: "find_prospects", niche: "Fencing", city: "Ocala", state: "FL" }), founder, now)).toMatchObject({ ok: true, pending: { data: { keyword: "fencing", niche: "Fencing" } } });
+    expect(await prepareAction("org1", act({ type: "find_prospects", city: "Tampa", state: "FL" }), founder, now)).toMatchObject({ ok: false, problem: expect.stringContaining("What kind of business") });
+    expect(await prepareAction("org1", act({ type: "find_prospects", keyword: "roof repair" }), founder, now)).toMatchObject({ ok: false, problem: expect.stringContaining("Which city and state") });
+  });
+
+  it("says so when no search provider is connected, and refuses a role that may not add leads", async () => {
+    search.resolveSerpProvider.mockResolvedValue(null);
+    expect(await prepareAction("org1", act({ type: "find_prospects", keyword: "roof repair", city: "Tampa", state: "FL" }), founder, now)).toMatchObject({ ok: false, problem: expect.stringContaining("Connect Ubersuggest") });
+    expect(await prepareAction("org1", act({ type: "find_prospects", keyword: "roof repair", city: "Tampa", state: "FL" }), { id: "u2", role: "VIEWER" }, now)).toEqual({ ok: false, problem: "Your role cannot add leads." });
+  });
+
+  it("on a yes runs the search, says what it found, and hands back the reviews as work for afterwards", async () => {
+    const p = await prepareAction("org1", act({ type: "find_prospects", keyword: "roof repair", niche: "Roofing", city: "Tampa", state: "FL" }), founder, now);
+    if (!p?.ok) throw new Error("expected a proposal");
+    db.agentRun.findFirst.mockResolvedValue({ id: "run1", output: { pendingAction: p.pending } });
+    const background = vi.fn();
+    work.findProspects.mockResolvedValue({ ok: true, added: ["Acme Roofing", "Best Roofing"], message: "Searched and added 2 new prospects to Leads: Acme Roofing, Best Roofing.", background });
+
+    const r = await decideAction("org1", "run1", "confirm", founder, now);
+    expect(r).toMatchObject({ ok: true, message: "Searched and added 2 new prospects to Leads: Acme Roofing, Best Roofing." });
+    expect(r.background).toBe(background);
+    expect(background).not.toHaveBeenCalled();
+    expect(work.findProspects).toHaveBeenCalledWith({ organizationId: "org1", niche: "Roofing", keyword: "roof repair", city: "Tampa", state: "FL", userId: "user1" });
+    expect(db.auditLog.create.mock.calls.at(-1)![0].data).toMatchObject({ action: "assistant.find_prospects" });
+
+    db.agentRun.findFirst.mockResolvedValue({ id: "run1", output: { pendingAction: p.pending } });
+    work.findProspects.mockResolvedValue({ ok: false, added: [], message: "The search did not run." });
+    expect(await decideAction("org1", "run1", "confirm", founder, now)).toEqual({ ok: false, message: "The search did not run." });
+  });
+
+  it("is described to the model with the rule that nothing is sent, and is not offered in Telegram", () => {
+    expect(ACTION_RULES).toContain("find_prospects");
+    expect(ACTION_RULES).toContain("run_agent");
+    expect(TELEGRAM_ACTION_RULES).not.toContain("find_prospects");
+    expect(TELEGRAM_ACTION_RULES).not.toContain("run_agent");
   });
 });
 

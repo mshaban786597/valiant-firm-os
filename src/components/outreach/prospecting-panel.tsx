@@ -75,9 +75,9 @@ export function ProspectingPanel({ targets, providerConnected }: { targets: Targ
         ) : null}
       </div>
       <p className="text-xs text-muted">
-        For each saved search the agent keeps businesses ranking on Google pages 2 to 5, reads their own website for
-        a published contact email and real findings, and writes a separate email for each. Drafts wait in Review &amp;
-        Approvals. {providerConnected
+        For each saved search the agent keeps businesses ranking on Google pages 2 to 5. The Researcher then reviews
+        each one&apos;s website (speed, SEO, design, the email address it publishes) and the Email Writer writes that
+        business its own email from the review. Drafts wait in Review &amp; Approvals; nothing is sent. {providerConnected
           ? "Search provider connected: the agent runs one search a day on its own."
           : "No search provider is connected, so the agent cannot search by itself yet; results are imported instead."}
       </p>

@@ -1,13 +1,18 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { requirePermission } from "@/lib/api-permission";
 import { prisma } from "@/lib/prisma";
 import { resolveSerpProvider, runProspectTarget } from "@/lib/prospecting/run-target";
 import { prospectRunSchema } from "@/lib/schemas/prospecting";
+import { ASKED_BUDGET_MS, runProspectWork } from "@/lib/team/prospect-work";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-/** Run one saved search now. Finds prospects and writes drafts; never sends. */
+/**
+ * Run one saved search now. The new prospects are stored at once; their
+ * reviews and emails are written after the answer, one lead at a time, and
+ * the emails wait in Review & Approvals. Nothing is sent.
+ */
 export async function POST(req: Request) {
   const org = await requirePermission("lead.write");
   if (!org.ok) return org.response;
@@ -30,10 +35,18 @@ export async function POST(req: Request) {
     );
   }
 
-  const r = await runProspectTarget(target, { provider, requestedBy: org.userId, maxNew: 8 });
+  const r = await runProspectTarget(target, { provider, maxNew: 8 });
   if (r.status !== "ok") return NextResponse.json({ error: r.error ?? "The search failed." }, { status: 502 });
+  if (r.added.length) {
+    const first = r.added.map((a) => a.leadId);
+    const organizationId = org.organizationId;
+    const userId = org.userId;
+    after(() => runProspectWork(organizationId, { budgetMs: ASKED_BUDGET_MS, userId, first, maxLeads: 0 }).catch(() => null));
+  }
   return NextResponse.json({
     ...r,
-    message: `${r.resultsSeen} results checked: ${r.added.length} new prospect${r.added.length === 1 ? "" : "s"}, ${r.drafted} draft${r.drafted === 1 ? "" : "s"} waiting for approval${r.noEmail ? `, ${r.noEmail} with no published email` : ""}.`,
+    message: r.added.length
+      ? `${r.resultsSeen} results checked: ${r.added.length} new prospect${r.added.length === 1 ? "" : "s"}. The Researcher is reviewing ${r.added.length === 1 ? "its website" : "their websites"} now (about a minute each) and the Email Writer drafts the emails for approval.`
+      : `${r.resultsSeen} results checked: no new prospect this time.`,
   });
 }

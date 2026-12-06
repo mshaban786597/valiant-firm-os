@@ -22,11 +22,15 @@ const db = vi.hoisted(() => ({
 const ai = vi.hoisted(() => ({ aiStructured: vi.fn() }));
 const daily = vi.hoisted(() => ({ reviewOpenWork: vi.fn(), gatherBriefFacts: vi.fn(), runTeamLead: vi.fn(), runAccountManager: vi.fn() }));
 const checker = vi.hoisted(() => ({ settleTask: vi.fn() }));
+const prospects = vi.hoisted(() => ({
+  gatherProspectFacts: vi.fn(async () => ({ prospects: { waitingForReview: 0, waitingForEmail: 0, reviewedTotal: 0, outreachDraftsWaiting: 0, latestReviews: [] }, team: [] })),
+}));
 
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
 vi.mock("@/lib/ai/llm-json", () => ai);
 vi.mock("@/lib/team/daily", () => daily);
 vi.mock("@/lib/team/task-check", () => checker);
+vi.mock("@/lib/team/prospect-facts", () => prospects);
 
 import { decideAction, prepareAction } from "@/lib/team/act";
 import { NO_ACTION, type RawAction } from "@/lib/team/actions";

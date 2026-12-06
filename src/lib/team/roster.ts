@@ -14,6 +14,8 @@ export type AgentId =
   | "account_manager"
   | "report_writer"
   | "sales_agent"
+  | "researcher"
+  | "email_writer"
   | "site_technician"
   | "content_planner"
   | "client_health"
@@ -81,12 +83,32 @@ export const TEAM: TeamAgent[] = [
   {
     id: "sales_agent",
     name: "Sales Agent",
-    role: "Finds low-ranking local businesses, scores them and drafts the first outreach email.",
-    reads: "Saved searches, the prospect's public website, the lead record",
-    produces: "New leads with evidence, a score, and a draft email in Review & Approvals",
-    schedule: "Daily at 13:30 UTC; each saved search at most once a week",
-    how: "A search and fixed rules find the businesses and write the draft from a template. Claude scores each lead.",
-    needsYou: "Approve every email. Sending is switched off until you turn it on.",
+    role: "Finds local businesses that rank low in Google for the searches you save, and adds each as a lead with where it ranked.",
+    reads: "Saved searches, Google's results for them, the business's home page",
+    produces: "New leads with their Google position and contact email, handed to the Researcher",
+    schedule: "Daily at 13:30 UTC; each saved search at most once a week. Also when you tell the Assistant to find prospects",
+    how: "A search and fixed rules: page 2 to 5 of Google, no directories, no business you already have. Claude scores a lead when you ask.",
+    needsYou: "Save the searches worth running. It contacts nobody.",
+  },
+  {
+    id: "researcher",
+    name: "Researcher",
+    role: "Reviews each prospect's website the way a consultant would before a first call: ranking, speed, SEO, design, what stops visitors from calling, and how to reach the business.",
+    reads: "The prospect's public pages (home, contact, about, services), Google's own page test, pictures of the site on a desktop and a phone, its Google position",
+    produces: "A review on the lead: the problems that cost the business most with what each was measured from, a design verdict, the site's strengths, contact details it publishes, and the best opening for a conversation",
+    schedule: "One lead about every 15 minutes until every lead with a website has a review, and at once when you ask",
+    how: "Code measures (page source, Google's page test, search position). Claude looks at the pictures to judge the design and decides which problems matter most. Every problem must point at something measured or visible; an owner is named only when the site names them.",
+    needsYou: "Read the review before you rely on it: the design verdict is a judgement by eye. Nothing is sent to the business.",
+  },
+  {
+    id: "email_writer",
+    name: "Email Writer",
+    role: "Writes each prospect its own first email and two follow-ups from the Researcher's review, as a copywriter with ten years of outreach to local business owners would.",
+    reads: "The Researcher's review of that one business, and nothing else",
+    produces: "A draft in Review & Approvals with a note saying why it opens the way it does and which measured facts it rests on",
+    schedule: "Right after a lead's review, when the lead has an email address, and at once when you ask",
+    how: "Claude writes; code checks: every number must be in the review, no promises of results, no sales phrases, the right length. A draft that fails twice is replaced by the plain template and marked as such.",
+    needsYou: "Approve every email yourself. It never sends: sending is switched off until you turn it on.",
   },
   {
     id: "site_technician",

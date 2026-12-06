@@ -12,7 +12,7 @@ import { REPORT_GUIDE } from "@/lib/team/report-kinds";
  * these are money and client records.
  */
 
-export const ACTION_TYPES = ["none", "record_payment", "add_task", "add_lead", "complete_task", "decide_approval", "draft_outreach", "pick_content", "send_brief", "send_report"] as const;
+export const ACTION_TYPES = ["none", "record_payment", "add_task", "add_lead", "complete_task", "decide_approval", "draft_outreach", "pick_content", "send_brief", "send_report", "find_prospects", "run_agent"] as const;
 export type ActionType = (typeof ACTION_TYPES)[number];
 
 /** One flat object, so the model's reply always has the same keys; the fields a type does not use are left empty. */
@@ -41,6 +41,8 @@ export const actionSchema = z.object({
   decision: z.enum(["approve", "reject"]),
   lead: z.string(),
   idea: z.string(),
+  keyword: z.string(),
+  agent: z.string(),
 });
 
 export type RawAction = z.infer<typeof actionSchema>;
@@ -71,6 +73,8 @@ export const NO_ACTION: RawAction = {
   decision: "reject",
   lead: "",
   idea: "",
+  keyword: "",
+  agent: "",
 };
 
 const REPORT_RULES = `- send_report: the owner asks for a list or a report as a file (a PDF, an Excel sheet, "send me", "email me", "bhej do"). report is one of these names:
@@ -84,13 +88,15 @@ export const ACTION_RULES = `What you can add to the tool, when the owner tells 
 - add_lead: a business that might become a client. business, city, state, niche, phone, email, website: what was said, and empty for what was not.
 - complete_task: the owner says a task is done. client is copied exactly from the data, and task_title is the task's title copied exactly from "openTasks" in the data. If you cannot tell which task they mean, set type "none" and ask.
 - decide_approval: the owner says yes or no to ONE item waiting in Review & Approvals (an outreach email, a fix). approval is the item's name copied exactly from "waitingForApproval" in the data; decision is "approve" or "reject". One item at a time: for "approve all" or several at once, set type "none" and say that each one is approved by name, or on the Review & Approvals page.
-- draft_outreach: the owner wants an outreach email drafted for a lead. lead is the business name they said. The draft goes to Review & Approvals; nothing is sent.
+- draft_outreach: the owner wants an outreach email drafted for a lead. lead is the business name they said. The Email Writer writes it from the Researcher's review of that business's website. The draft goes to Review & Approvals; nothing is sent.
+- find_prospects: the owner wants new potential clients found ("naye clients dhundo", "Tampa mein roofers dhundo", "find fence companies in Ocala"). keyword is the Google search to look in, the way a customer would type it, without the place ("roof repair", "fence company"). niche is the kind of business ("Roofing"). city and state are the place; state is the two letters when it is in the United States ("FL"). If the kind of business or the city was not said, set type "none" and ask for exactly that. On their yes the tool searches Google for it, adds the businesses that rank below the first page to Leads, the Researcher reviews each website (ranking, speed, SEO, design) and the Email Writer drafts an email for each. Nothing is sent.
+- run_agent: the owner tells one of the team to work now ("researcher ko kaam par lagao", "leads ki websites check karo", "email writer se emails likhwao", "SEO analyst se Polar ka analysis karwao", "team ko kaam par lagao"). agent is one of: researcher (reviews leads' websites: Google ranking, speed, SEO problems, how dated the design is, and finds the email address), email_writer (writes each lead's outreach email from that review), seo_analyst, client_health, content_planner (these three work on one client: client is its name copied exactly from the data, and if no client was named set type "none" and ask which), site_technician (writes the note for an open website issue), team (everything that is due). For researcher and email_writer, lead is the business name when they named one lead, and empty when they mean the leads that are waiting. This starts straight away, without a confirmation, and goes on in the background: it writes only inside the tool, and an email only ever becomes a draft in Review & Approvals. In "answer", say in one sentence which agent you are putting to work and on what. Do not say it is finished and do not say what it found: the tool adds what happened itself.
 - pick_content: the owner wants one of the Content Planner's ideas written ("ye wala likhwa do", "write the attic one", "is par content banao"). You do not write the content: picking the idea puts it in the Content Pipeline with a writing task, and that is what they are asking for. client is copied exactly from the data, and idea is the idea's title copied exactly from that client's "contentIdeasToPick". If no idea there fits what they said, set type "none" and name the ideas that are waiting. When they name an idea and say to write it, that is the instruction: fill in pick_content now and do not ask whether they want it.
 - send_brief: the owner asks for the daily brief now. It is written and sent to the owner's alert channels straight away, without a confirmation. In "answer", say in one sentence that the brief is being prepared; the tool adds whether it went.
 ${REPORT_RULES}
 Rules for actions:
 - A question is not an instruction: "how much did Polar pay?" is answered from the data with type "none".
-- For record_payment, add_task, add_lead, complete_task, decide_approval, draft_outreach and pick_content: in "answer", say in one or two sentences what you understood (who, how much, which day) and ask the owner to confirm. Never say it is done, saved or added: it is not, until they confirm.
+- For record_payment, add_task, add_lead, complete_task, decide_approval, draft_outreach, pick_content and find_prospects: in "answer", say in one or two sentences what you understood (who, how much, which day) and ask the owner to confirm. Never say it is done, saved or added: it is not, until they confirm.
 - Use only what the owner said. Never compute, round or guess an amount, and never pick a client they did not name. If the client is unclear or not in the data, or the amount is missing, set type "none" and ask for exactly that in the answer.
 - Anything else the owner wants done (sending an email to a client or a prospect yourself, approving several things at once, uploading a file of leads, editing a website, changing an invoice) is type "none": say that it cannot be done by voice yet and name the page where they can do it. Leads from a file are uploaded on the Leads page.
 - When the owner did not ask for anything to be added, type is "none" and every other field of action is empty or zero.`;
@@ -255,6 +261,7 @@ export type PendingData =
   | { kind: "complete_task"; taskId: string; client: string; title: string }
   | { kind: "decide_approval"; approvalId: string; title: string; decision: "approve" | "reject" }
   | { kind: "draft_outreach"; leadId: string; business: string }
+  | { kind: "find_prospects"; keyword: string; niche: string; city: string; state: string }
   | { kind: "pick_content"; runId: string; index: number; client: string; title: string };
 
 export interface PendingAction {

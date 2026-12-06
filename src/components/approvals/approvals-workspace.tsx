@@ -274,7 +274,8 @@ function DraftOutreachModal({
         credentials: "include",
       });
       if (!res.ok) return toast.error(await errorMessageFromResponse(res));
-      toast.success("Draft added to the review queue.");
+      const json = (await res.json().catch(() => null)) as { message?: string } | null;
+      toast.success(json?.message ?? "Draft added to the review queue.");
       setLeadId("");
       onDone();
     } finally {
@@ -286,8 +287,9 @@ function DraftOutreachModal({
     <Modal open={open} title="Draft outreach email" onClose={() => !busy && onClose()}>
       <form onSubmit={submit} className="space-y-3">
         <p className="text-xs text-muted">
-          Writes an email from what is stored on the lead and puts it in the review queue. Nothing is
-          sent until it is approved.
+          The Email Writer writes this lead its own email from the Researcher&apos;s review of the website and puts
+          it in the review queue. A lead not reviewed yet is reviewed first, which takes about a minute: refresh this
+          page after that. Nothing is sent until it is approved.
         </p>
         {leads.length === 0 ? (
           <p className="text-sm">Add a lead first.</p>

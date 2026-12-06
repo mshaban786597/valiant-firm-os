@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { requirePermission } from "@/lib/api-permission";
 import { writeAuditLog } from "@/lib/audit";
@@ -37,6 +37,8 @@ export async function POST(req: Request) {
     history: parsed.data.history,
     actor: { id: org.userId, role: org.session.role },
   });
+  // An agent it put to work goes on after this answer.
+  if (result.background) after(result.background);
   if (!result.limited) {
     await writeAuditLog({
       organizationId: org.organizationId,

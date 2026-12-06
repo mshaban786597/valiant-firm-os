@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { requirePermission } from "@/lib/api-permission";
 import { writeAuditLog } from "@/lib/audit";
@@ -7,6 +7,7 @@ import { runClientHealth } from "@/lib/team/client-health-run";
 import { LEVEL_LABEL } from "@/lib/team/client-health";
 import { runContentPlanner } from "@/lib/team/content-planner";
 import { runAccountManager, runTeamLead } from "@/lib/team/daily";
+import { workOnProspectsNow } from "@/lib/team/prospect-work";
 import { nextIncidentForTechnician, runSiteTechnician } from "@/lib/team/site-technician";
 import { runTeamTick, tickLine } from "@/lib/team/tick";
 import { runSeoAnalyst } from "@/lib/team/seo-analyst";
@@ -21,6 +22,7 @@ const bodySchema = z.discriminatedUnion("agent", [
   z.object({ agent: z.literal("content_planner"), clientId: z.string().uuid() }),
   z.object({ agent: z.literal("site_technician") }),
   z.object({ agent: z.literal("team") }),
+  z.object({ agent: z.literal("prospects") }),
   z.object({ agent: z.literal("daily_brief") }),
 ]);
 
@@ -32,6 +34,7 @@ const bodySchema = z.discriminatedUnion("agent", [
  *   { agent: "content_planner", clientId } plan one client's next content; a brief goes to Review & Approvals
  *   { agent: "site_technician" }         write the note for the next open website issue that has none
  *   { agent: "team" }                    everything that is due now (not the brief), for about half a minute
+ *   { agent: "prospects" }               the Researcher and the Email Writer start on the waiting leads; they go on after the answer
  *   { agent: "daily_brief" }             the Team Lead's check and the brief, sent to the alert channels
  */
 export async function POST(req: Request) {
@@ -63,6 +66,14 @@ export async function POST(req: Request) {
         ? `${client.businessName}: nothing to analyse yet (${result.skipped}).`
         : `${result.headline}${result.tasksCreated ? ` ${result.tasksCreated} ${result.tasksCreated === 1 ? "task" : "tasks"} added.` : ""}`,
     });
+  }
+
+  if (parsed.data.agent === "prospects") {
+    // A lead takes about a minute (its website is read and tested), so this starts the work and answers.
+    const started = await workOnProspectsNow(org.organizationId, org.userId);
+    if (started.background) after(started.background);
+    await writeAuditLog({ organizationId: org.organizationId, userId: org.userId, action: "team.run", entity: "AgentRun", meta: { agent: "prospects", started: !!started.background } });
+    return NextResponse.json({ ok: true, message: started.message });
   }
 
   if (parsed.data.agent === "team") {

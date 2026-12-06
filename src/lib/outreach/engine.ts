@@ -13,7 +13,7 @@ import {
   sendIdempotencyKey,
   type ReplyLabel,
 } from "@/lib/outreach/sequence";
-import { buildFollowUp, draftOptionsFromEnv } from "@/lib/outreach/draft";
+import { buildFollowUp, draftOptionsFromEnv, outreachFooter } from "@/lib/outreach/draft";
 import { mailboxConfig, mailboxProvider } from "@/lib/outreach/mailbox";
 import { dailyAllowance, dailyLimit, runBudget, windowStart } from "@/lib/outreach/pace";
 
@@ -148,6 +148,14 @@ export interface StartSequenceInput {
   now?: Date;
   timeZone?: string;
   followUpGaps?: number[];
+  /** Follow-ups written for this one prospect, without a footer; a missing one falls back to the stock text. */
+  followUpBodies?: string[];
+}
+
+function followUpBody(step: number, written?: string[]): string {
+  const opts = draftOptionsFromEnv();
+  const own = written?.[step - 1]?.trim();
+  return own ? `${own}\n${outreachFooter(opts)}` : buildFollowUp(step, opts);
 }
 
 /** Create the first email and its follow-ups. Safe to call twice: nothing is duplicated. */
@@ -162,7 +170,7 @@ export async function startSequence(input: StartSequenceInput): Promise<{ create
     scheduledFor: when,
     toEmail: input.toEmail,
     subject: step === 0 ? input.subject : `Re: ${input.subject}`,
-    body: step === 0 ? input.body : buildFollowUp(step, draftOptionsFromEnv()),
+    body: step === 0 ? input.body : followUpBody(step, input.followUpBodies),
     approvalId: input.approvalId ?? null,
     idempotencyKey: sendIdempotencyKey(input.leadId, step),
     isDemo: input.isDemo,

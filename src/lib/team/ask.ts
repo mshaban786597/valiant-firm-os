@@ -30,6 +30,9 @@ import {
 import { LEVEL_LABEL, type HealthLevel, type HealthSignal } from "@/lib/team/client-health";
 import type { PlanOutput } from "@/lib/team/content-planner";
 import { gatherBriefFacts, reviewOpenWork, runAccountManager, runTeamLead } from "@/lib/team/daily";
+import { AGENT_SAID, startAgent } from "@/lib/team/dispatch";
+import { gatherProspectFacts } from "@/lib/team/prospect-facts";
+import type { Background } from "@/lib/team/prospect-work";
 import { can } from "@/lib/permissions";
 import { teamAgent } from "@/lib/team/roster";
 import { saveAgentRun } from "@/lib/team/runs";
@@ -44,7 +47,7 @@ export async function gatherAssistantFacts(organizationId: string, now: Date = n
   const today = await gatherBriefFacts(organizationId, review, now);
   const open = { in: [IncidentStatus.OPEN, IncidentStatus.ACKNOWLEDGED] };
 
-  const [clients, sites, gsc, ga4, tasks, tasksTotal, approvals, approvalsTotal, drafts, incidents, leadsBest, runs, invoices, invoicesEver, speeds] = await Promise.all([
+  const [clients, sites, gsc, ga4, tasks, tasksTotal, approvals, approvalsTotal, drafts, incidents, leadsBest, runs, invoices, invoicesEver, speeds, prospects] = await Promise.all([
     prisma.client.findMany({ where: { organizationId, isDemo: false }, select: { id: true, businessName: true, status: true, monthlyValue: true }, orderBy: { businessName: "asc" } }),
     prisma.site.findMany({ where: { organizationId, clientId: { not: null } }, select: { clientId: true, domain: true } }),
     prisma.gscProperty.findMany({ where: { organizationId, clientId: { not: null }, dataSource: "live", disconnectedAt: null }, select: { id: true, clientId: true, siteUrl: true, clicks28d: true, periodEnd: true } }),
@@ -77,7 +80,8 @@ export async function gatherAssistantFacts(organizationId: string, now: Date = n
       take: 5,
     }),
     prisma.agentRun.findMany({
-      where: { organizationId, status: "ok", agent: { not: "assistant" }, createdAt: { gte: new Date(now.getTime() - 14 * DAY) } },
+      // A review of a lead is large and is read on its own, below.
+      where: { organizationId, status: "ok", agent: { notIn: ["assistant", "researcher", "email_writer"] }, createdAt: { gte: new Date(now.getTime() - 14 * DAY) } },
       select: { agent: true, clientId: true, period: true, headline: true, output: true, createdAt: true },
       orderBy: { createdAt: "desc" },
       take: 200,
@@ -85,6 +89,7 @@ export async function gatherAssistantFacts(organizationId: string, now: Date = n
     prisma.invoice.findMany({ where: { organizationId, status: InvoiceStatus.Open }, select: { dueAt: true, amount: true }, take: 500 }),
     prisma.invoice.count({ where: { organizationId } }),
     siteSpeeds(organizationId),
+    gatherProspectFacts(organizationId),
   ]);
 
   // The searches each site was shown for most, from the last synced 28 days.
@@ -169,10 +174,14 @@ export async function gatherAssistantFacts(organizationId: string, now: Date = n
       notScored: today.leads.notScored,
       best: leadsBest.map((l) => ({ business: l.businessName, score: l.leadScore ?? 0, status: l.status })),
     },
-    team: ["seo_analyst", "team_lead", "account_manager", "report_writer", "sales_agent", "site_technician", "content_planner", "client_health", "task_checker"].flatMap((id) => {
-      const last = latestBy(id);
-      return last ? [{ agent: teamAgent(id)?.name ?? id, lastWorkedOn: day(last.createdAt), lastDid: last.headline.slice(0, 200) }] : [];
-    }),
+    prospects: prospects.prospects,
+    team: [
+      ...["seo_analyst", "team_lead", "account_manager", "report_writer", "sales_agent", "site_technician", "content_planner", "client_health", "task_checker"].flatMap((id) => {
+        const last = latestBy(id);
+        return last ? [{ agent: teamAgent(id)?.name ?? id, lastWorkedOn: day(last.createdAt), lastDid: last.headline.slice(0, 200) }] : [];
+      }),
+      ...prospects.team,
+    ],
   };
 }
 
@@ -206,6 +215,8 @@ export interface AskResult {
   pending?: Pick<PendingAction, "title" | "lines" | "warning"> | null;
   /** A report it made, for the app to offer as a download. */
   file?: { kind: string; format: ReportFormat; client: string; name: string } | null;
+  /** An agent it put to work: the caller runs this after it has answered. */
+  background?: Background;
 }
 
 const BRIEF_SAID: Record<"sent" | "failed" | "not_allowed", Record<AnswerLanguage, string>> = {
@@ -290,11 +301,14 @@ export async function answerQuestion(input: AskInput): Promise<AskResult> {
   const pendingAction = prepared?.ok ? prepared.pending : null;
   // A report is made and sent now: it reads data and goes only to the owner's own channels.
   const report = mode !== "none" && raw.type === "send_report" ? await sendReport(input.organizationId, raw, mode, saidIn, now) : null;
-  const problem = prepared && !prepared.ok ? prepared.problem : report && !report.ok ? report.problem : null;
+  // An agent told to work starts now and goes on after the answer: what it writes stays in the tool.
+  const agent = mode === "app" && raw.type === "run_agent" ? await startAgent(input.organizationId, raw, input.actor!, now) : null;
+  const problem = prepared && !prepared.ok ? prepared.problem : report && !report.ok ? report.problem : agent?.status === "problem" ? agent.detail : null;
   // The brief, too, is sent now: to the owner's own alert channels, like the button on the AI Team page.
   const brief = mode === "app" && raw.type === "send_brief" ? await sendBriefNow(input.organizationId, input.actor!.role, now) : null;
 
-  const answer = problem ?? (report?.ok ? `${said} ${report.outcome}` : brief ? `${brief === "sent" ? `${said} ` : ""}${BRIEF_SAID[brief][saidIn]}` : said);
+  const agentSaid = agent && agent.status !== "problem" ? `${agent.status === "started" || agent.status === "drafted" ? `${said} ` : ""}${AGENT_SAID[agent.status][saidIn]}` : null;
+  const answer = problem ?? (report?.ok ? `${said} ${report.outcome}` : brief ? `${brief === "sent" ? `${said} ` : ""}${BRIEF_SAID[brief][saidIn]}` : agentSaid ?? said);
   const language = problem ? "english" : saidIn;
 
   const runId = await saveAgentRun({
@@ -303,7 +317,7 @@ export async function answerQuestion(input: AskInput): Promise<AskResult> {
     period: input.dedupeKey ?? null,
     provider,
     headline: question.slice(0, 200),
-    output: { question, answer, language, channel: input.channel, style, ...(pendingAction ? { pendingAction } : {}), ...(report?.ok ? { report: { ...report.file, delivered: report.delivered } } : {}), ...(brief ? { brief } : {}) },
+    output: { question, answer, language, channel: input.channel, style, ...(pendingAction ? { pendingAction } : {}), ...(report?.ok ? { report: { ...report.file, delivered: report.delivered } } : {}), ...(brief ? { brief } : {}), ...(agent ? { agentRun: { agent: raw.agent, status: agent.status, detail: agent.detail } } : {}) },
     tokensUsed: ai?.tokensUsed,
     costEstimate: ai?.costEstimate,
   });
@@ -322,5 +336,5 @@ export async function answerQuestion(input: AskInput): Promise<AskResult> {
 
   // Without its stored record a proposal could not be confirmed, so it is not offered.
   const pending = pendingAction && runId ? { title: pendingAction.title, lines: pendingAction.lines, warning: pendingAction.warning } : null;
-  return { answer, language, provider, runId, pending, file: report?.ok && mode === "app" ? report.file : null };
+  return { answer, language, provider, runId, pending, file: report?.ok && mode === "app" ? report.file : null, ...(agent?.background ? { background: agent.background } : {}) };
 }

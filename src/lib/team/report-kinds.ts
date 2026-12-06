@@ -4,7 +4,7 @@
  * the code that writes PDF and Excel files.
  */
 
-export const REPORT_KINDS = ["slow_sites", "site_issues", "open_tasks", "approvals", "client_health", "content_plan", "leads", "clients"] as const;
+export const REPORT_KINDS = ["slow_sites", "site_issues", "open_tasks", "approvals", "client_health", "content_plan", "leads", "prospect_research", "clients"] as const;
 export type ReportKind = (typeof REPORT_KINDS)[number];
 
 export const REPORT_LABEL: Record<ReportKind, string> = {
@@ -15,6 +15,7 @@ export const REPORT_LABEL: Record<ReportKind, string> = {
   client_health: "Client health",
   content_plan: "Content plan",
   leads: "Leads",
+  prospect_research: "Prospect website reviews",
   clients: "Clients overview",
 };
 
@@ -26,6 +27,7 @@ export const REPORT_GUIDE = `- slow_sites: every website whose page-speed check 
 - client_health: each client's level (Fine, Watch, At risk) with its reasons
 - content_plan: the Content Planner's ideas for each client, with their impressions
 - leads: the leads with their scores
+- prospect_research: the Researcher's review of each lead's website: speed score, how dated the design is, the main problem, and the email address found
 - clients: one line per client: status, monthly fee, search clicks, visits, open tasks, open issues`;
 
 export const isReportKind = (value: string): value is ReportKind => (REPORT_KINDS as readonly string[]).includes(value);

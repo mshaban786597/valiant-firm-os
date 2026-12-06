@@ -73,7 +73,7 @@ async function main() {
 
   console.log(`\n${input.keyword} · ${input.city}, ${input.state}`);
   console.log(
-    `organic results checked: ${r.resultsSeen} | added: ${r.added.length} | drafts waiting for approval: ${r.drafted} | no published email: ${r.noEmail}`,
+    `organic results checked: ${r.resultsSeen} | added: ${r.added.length} | no published email: ${r.noEmail}`,
   );
   console.log("skipped:", JSON.stringify(r.skipped));
   r.added.forEach((a) => console.log(`  #${a.position}  ${a.businessName}  (${a.domain})  ${a.email ?? "no email found"}`));

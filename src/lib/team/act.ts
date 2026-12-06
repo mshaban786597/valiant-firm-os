@@ -1,7 +1,7 @@
 import { ApprovalStatus, InvoiceStatus, LeadStatus, Prisma, TaskPriority, TaskStatus } from "@prisma/client";
 import { decideApproval } from "@/lib/approvals/decide";
 import { liveSendingEnabled } from "@/lib/outreach/engine";
-import { queueOutreachDraft } from "@/lib/prospecting/drafts";
+import { resolveSerpProvider } from "@/lib/prospecting/run-target";
 import { writeAuditLog } from "@/lib/audit";
 import { can, type Action } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
@@ -21,6 +21,8 @@ import {
 } from "@/lib/team/actions";
 import { optionNumbers } from "@/lib/team/content-plan";
 import { decidePlanOption, type PlanOutput } from "@/lib/team/content-planner";
+import { pickLead } from "@/lib/team/dispatch";
+import { draftForLead, findProspects, type Background } from "@/lib/team/prospect-work";
 import { settleTask } from "@/lib/team/task-check";
 
 /**
@@ -41,6 +43,7 @@ const NEEDS: Record<PendingData["kind"], Action> = {
   decide_approval: "approval.decide",
   draft_outreach: "approval.request",
   pick_content: "task.write",
+  find_prospects: "lead.write",
 };
 const NOT_ALLOWED: Record<PendingData["kind"], string> = {
   record_payment: "Your role cannot record payments.",
@@ -50,6 +53,7 @@ const NOT_ALLOWED: Record<PendingData["kind"], string> = {
   decide_approval: "Your role cannot approve or reject.",
   draft_outreach: "Your role cannot ask for an outreach draft.",
   pick_content: "Your role cannot add content to the pipeline.",
+  find_prospects: "Your role cannot add leads.",
 };
 
 export type Prepared = { ok: true; pending: PendingAction } | { ok: false; problem: string };
@@ -79,8 +83,8 @@ async function openInvoices(organizationId: string, clientId: string): Promise<O
  * done as said, or the proposal to show them.
  */
 export async function prepareAction(organizationId: string, raw: RawAction, user: { id: string | null; role: string | null | undefined }, now: Date = new Date()): Promise<Prepared | null> {
-  // A report and the brief are made and sent at once (ask.ts); they are not proposals.
-  if (raw.type === "none" || raw.type === "send_report" || raw.type === "send_brief") return null;
+  // A report, the brief and an agent told to work are started at once (ask.ts); they are not proposals.
+  if (raw.type === "none" || raw.type === "send_report" || raw.type === "send_brief" || raw.type === "run_agent") return null;
   if (!can(user.role, NEEDS[raw.type])) return { ok: false, problem: NOT_ALLOWED[raw.type] };
   const base = { status: "pending" as const, expiresAt: new Date(now.getTime() + PENDING_MINUTES * 60_000).toISOString(), askedBy: user.id };
 
@@ -158,19 +162,9 @@ export async function prepareAction(organizationId: string, raw: RawAction, user
   if (raw.type === "draft_outreach") {
     const said = clean(raw.lead, 160);
     if (!said) return { ok: false, problem: "Which lead should the outreach email be drafted for?" };
-    const leads = await prisma.lead.findMany({
-      where: { organizationId, isDemo: false, businessName: { contains: said.split(" ")[0]!, mode: "insensitive" } },
-      select: { id: true, businessName: true, city: true, email: true },
-      take: 200,
-    });
-    const picked = pickByName(said, leads, (l) => l.businessName);
-    if (!("item" in picked)) {
-      return {
-        ok: false,
-        problem: "many" in picked ? `More than one lead matches "${said}": ${picked.many.slice(0, 5).map((l) => l.businessName).join(", ")}. Say the full name.` : `There is no lead called "${said}" in the tool.`,
-      };
-    }
-    const lead = picked.item;
+    const found = await pickLead(organizationId, said);
+    if ("problem" in found) return { ok: false, problem: found.problem };
+    const lead = found.lead;
     return {
       ok: true,
       pending: {
@@ -178,7 +172,29 @@ export async function prepareAction(organizationId: string, raw: RawAction, user
         data: { kind: "draft_outreach", leadId: lead.id, business: lead.businessName },
         title: `Draft an outreach email for ${lead.businessName}`,
         lines: [`Lead: ${lead.businessName}${lead.city ? `, ${lead.city}` : ""}`, lead.email ? `Email on the lead: ${lead.email}` : "The lead has no email address, so the draft could not be sent even when approved."],
-        warning: "The draft is written from the lead's stored evidence and goes to Review & Approvals. Nothing is sent.",
+        warning: "The Email Writer writes it from the Researcher's review of the website (reviewed first if it has not been), and the draft goes to Review & Approvals. Nothing is sent.",
+      },
+    };
+  }
+
+  if (raw.type === "find_prospects") {
+    const niche = clean(raw.niche, 80);
+    const keyword = clean(raw.keyword, 120) || niche.toLowerCase();
+    const city = clean(raw.city, 80);
+    const state = clean(raw.state, 40);
+    if (keyword.length < 2) return { ok: false, problem: "What kind of business should I look for? Say the kind of business and the city, for example roofers in Tampa, Florida." };
+    if (city.length < 2 || state.length < 2) return { ok: false, problem: `Which city and state should I search "${keyword}" in?` };
+    if (!(await resolveSerpProvider(organizationId))) {
+      return { ok: false, problem: "No search provider is connected, so the tool cannot search Google by itself. Connect Ubersuggest on the Integrations page." };
+    }
+    return {
+      ok: true,
+      pending: {
+        ...base,
+        data: { kind: "find_prospects", keyword, niche: niche || keyword, city, state },
+        title: `Find new prospects: "${keyword}" in ${city}, ${state}`,
+        lines: [`Google search: ${keyword}`, `Place: ${city}, ${state}`, `Kind of business: ${niche || keyword}`],
+        warning: "Up to 8 businesses that rank below the first page are added to Leads. The Researcher reviews each website and the Email Writer drafts an email for each. The drafts wait in Review & Approvals; nothing is sent. The search is saved and runs again each week.",
       },
     };
   }
@@ -298,6 +314,8 @@ function futureDay(text: string, now: Date): string | null {
 export interface ActResult {
   ok: boolean;
   message: string;
+  /** Work that goes on after the answer (a website review takes about a minute): the route runs it once it has answered. */
+  background?: Background;
 }
 
 const noon = (day: string) => new Date(`${day}T12:00:00Z`);
@@ -387,18 +405,19 @@ export async function decideAction(organizationId: string, runId: string, decisi
   }
 
   if (d.kind === "draft_outreach") {
-    const drafted = await queueOutreachDraft({ organizationId, leadId: d.leadId, requestedBy: user.id });
-    const text = drafted.ok
-      ? drafted.created
-        ? `Drafted an outreach email for ${d.business}: "${drafted.subject}". It is waiting in Review & Approvals; nothing was sent.`
-        : `A draft for ${d.business} is already waiting in Review & Approvals.`
-      : drafted.reason === "suppressed"
-        ? `${d.business} is on the do-not-email list, so no email was drafted.`
-        : drafted.reason === "no_email"
-          ? `${d.business} has no email address, so no email was drafted.`
-          : `${d.business} is no longer in Leads.`;
-    await settle(drafted.ok ? "done" : "cancelled", text);
-    return { ok: drafted.ok, message: text };
+    // The Email Writer, from the Researcher's review; a lead not reviewed yet is reviewed first, after this answer.
+    const drafted = await draftForLead(organizationId, d.leadId, user.id, now);
+    await settle(drafted.ok ? "done" : "cancelled", drafted.message);
+    return { ok: drafted.ok, message: drafted.message, ...(drafted.background ? { background: drafted.background } : {}) };
+  }
+
+  if (d.kind === "find_prospects") {
+    const found = await findProspects({ organizationId, niche: d.niche, keyword: d.keyword, city: d.city, state: d.state, userId: user.id });
+    await settle(found.ok ? "done" : "cancelled", found.message);
+    if (found.ok) {
+      await writeAuditLog({ organizationId, userId: user.id, action: "assistant.find_prospects", entity: "ProspectTarget", entityId: null, meta: { runId: run.id, keyword: d.keyword, city: d.city, state: d.state, added: found.added.length } });
+    }
+    return { ok: found.ok, message: found.message, ...(found.background ? { background: found.background } : {}) };
   }
 
   if (d.kind === "pick_content") {

@@ -16,7 +16,7 @@ import { acceptPlannedBrief } from "@/lib/team/content-planner";
  * pre-send recheck, or scheduled-but-not-sent when no sender is configured.
  */
 async function startApprovedOutreach(approval: { id: string; organizationId: string; entityId: string | null; isDemo: boolean; payload: unknown }): Promise<string> {
-  const payload = (approval.payload ?? {}) as { to?: string; subject?: string; body?: string };
+  const payload = (approval.payload ?? {}) as { to?: string; subject?: string; body?: string; followUps?: unknown };
   if (!payload.to) return "Approved — not sent: the lead has no email address";
   if (!approval.entityId) return "Approved — not sent: no lead is linked to this draft";
 
@@ -26,6 +26,7 @@ async function startApprovedOutreach(approval: { id: string; organizationId: str
     toEmail: payload.to,
     subject: payload.subject ?? "",
     body: payload.body ?? "",
+    followUpBodies: Array.isArray(payload.followUps) ? payload.followUps.filter((f): f is string => typeof f === "string").slice(0, 2) : undefined,
     approvalId: approval.id,
     isDemo: approval.isDemo,
   });
