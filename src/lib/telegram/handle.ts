@@ -12,9 +12,10 @@ For example:
 - Aaj mujhe kya karna hai?
 - Kya kya rehta hai?
 - What is waiting for my approval?
-- How is Polar Insulation doing?
+- Slow websites ki PDF bhejo
+- Send me the open tasks as Excel
 
-Main sirf bata sakta hoon. Approve karna, bhejna ya kuch badalna tool ke andar hi hota hai.`;
+Main bata sakta hoon aur report ki file isi chat mein bhej sakta hoon. Payment, task ya lead add karna app ke andar hota hai.`;
 
 /** Pure: what the bot says when a voice note could not be turned into text. */
 export function voiceProblemText(t: Extract<Transcript, { ok: false }>): string {

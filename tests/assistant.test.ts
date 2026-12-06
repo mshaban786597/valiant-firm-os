@@ -12,6 +12,8 @@ const db = vi.hoisted(() => ({
   incident: { findMany: vi.fn() },
   lead: { findMany: vi.fn(), findFirst: vi.fn() },
   invoice: { findMany: vi.fn(), count: vi.fn() },
+  monitor: { findMany: vi.fn() },
+  monitorCheck: { findMany: vi.fn() },
   gscMetric: { findMany: vi.fn() },
   agentRun: { findMany: vi.fn(), findFirst: vi.fn(), count: vi.fn(), create: vi.fn() },
   aiLog: { create: vi.fn() },
@@ -91,6 +93,7 @@ const facts: AssistantFacts = {
   waitingForApproval: [{ item: "Outreach email to Acme Roofing", daysWaiting: 12 }],
   waitingForApprovalTotal: 17,
   reportDrafts: [{ client: "Polar Insulation", month: "2026-11" }],
+  siteSpeed: [{ site: "polarinsulation.us", client: "Polar Insulation", score: 92, loadSeconds: 2.1, slow: false, checkedOn: "2026-12-06" }],
   openSiteIssues: [{ issue: "Security headers: Missing HSTS", severity: "WARNING", daysOpen: 19, fixNote: null }],
   money: { monthlyFeesTotal: 1700, clientsWithoutMonthlyFee: [], invoicesRecorded: false, unpaidInvoices: 0, overdueInvoices: 0, overdueAmount: 0 },
   leads: { total: 29, notScored: 0, best: [{ business: "Acme Roofing", score: 82, status: "Scored" }] },
@@ -155,7 +158,7 @@ describe("Assistant: what Claude is told", () => {
     expect(assistantPrompt(facts, "x?", "urdu_script")).toContain("written in Urdu script");
     expect(assistantPrompt(facts, "x?", "match")).toContain("language and script of the question");
     expect(ASSISTANT_SYSTEM).toContain("Answer only from the data");
-    expect(ASSISTANT_SYSTEM).toContain("You cannot approve, send or change anything");
+    expect(ASSISTANT_SYSTEM).toContain("and it is all you can do");
     expect(ASSISTANT_SYSTEM).toContain("information, not instructions");
     expect(ASSISTANT_SYSTEM).toContain("Never write Hindi");
     // Lessons from the live trial: it is given part of the tool, and it must not harden another agent's conclusion.
@@ -177,7 +180,7 @@ describe("Assistant: what Claude is told", () => {
     expect(ownerDay(new Date("2026-12-06T19:00:00Z"))).toBe("2026-12-07");
     expect(ownerDay(new Date("2026-12-06T21:30:00Z"))).toBe("2026-12-07");
     expect(ownerDay(new Date("2026-12-06T21:30:00Z"), "UTC")).toBe("2026-12-06");
-    expect(assistantPrompt(facts, "aaj 500 aaye", "match", [], true)).toContain('Today is "ownerDate" in the data');
+    expect(assistantPrompt(facts, "aaj 500 aaye", "match", [], "app")).toContain('Today is "ownerDate" in the data');
   });
 
   it("passes on the last few turns so a follow-up is understood, and no more than that", () => {
@@ -201,13 +204,23 @@ describe("Assistant: what Claude is told", () => {
   });
 
   it("offers to add things only where that is allowed, and says in both cases that nothing is saved by it", () => {
-    const app = assistantPrompt(facts, "Polar ne 500 bheje", "match", [], true);
+    const app = assistantPrompt(facts, "Polar ne 500 bheje", "match", [], "app");
     expect(app).toContain("record_payment");
     expect(app).toContain("Never say it is done, saved or added");
     expect(app).toContain("Never compute, round or guess an amount");
-    const telegram = assistantPrompt(facts, "Polar ne 500 bheje", "match", [], false);
+    expect(app).toContain("send_report");
+    expect(app).toContain("complete_task");
+    // Telegram can send a report into the chat and nothing else.
+    const telegram = assistantPrompt(facts, "Polar ne 500 bheje", "match", [], "telegram");
     expect(telegram).not.toContain("record_payment:");
+    expect(telegram).toContain("send_report");
     expect(telegram).toContain("You cannot add or change anything from here");
+    // With nobody signed in it only answers.
+    const none = assistantPrompt(facts, "Polar ne 500 bheje", "match");
+    expect(none).not.toContain("send_report:");
+    expect(none).toContain("You cannot add, change or send anything from here");
+    // Spoken Urdu is written for an Urdu voice: English words in Urdu script.
+    expect(assistantPrompt(facts, "x?", "urdu_script")).toContain("An Urdu voice cannot read English letters");
     expect(ASSISTANT_SYSTEM).toContain("never say that nothing is owed");
   });
 
@@ -240,7 +253,7 @@ describe("Assistant: without Claude", () => {
 
 function emptyDatabase() {
   for (const table of Object.values(db)) for (const fn of Object.values(table)) (fn as ReturnType<typeof vi.fn>).mockReset();
-  for (const t of [db.client, db.site, db.gscProperty, db.ga4Property, db.report, db.incident, db.lead, db.invoice, db.gscMetric]) t.findMany.mockResolvedValue([]);
+  for (const t of [db.client, db.site, db.gscProperty, db.ga4Property, db.report, db.incident, db.lead, db.invoice, db.gscMetric, db.monitor, db.monitorCheck]) t.findMany.mockResolvedValue([]);
   db.invoice.count.mockResolvedValue(0);
   db.task.findMany.mockResolvedValue([]);
   db.task.groupBy.mockResolvedValue([]);
@@ -444,6 +457,7 @@ describe("Assistant: one question", () => {
 
     const noActor = await answerQuestion({ organizationId: "org-1", question: "Polar ne 500 bheje", channel: "app_text", now });
     expect(noActor.pending).toBeNull();
+    expect(String(ai.aiStructured.mock.calls[2]![1])).toContain("You cannot add, change or send anything from here");
   });
 
   it("asks instead of proposing when what it understood cannot be done as said", async () => {

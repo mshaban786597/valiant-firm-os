@@ -3,7 +3,10 @@ import { aiStructured } from "@/lib/ai/llm-json";
 import { logAiEvent } from "@/lib/ai/log";
 import { prisma } from "@/lib/prisma";
 import { prepareAction } from "@/lib/team/act";
-import { NO_ACTION, type PendingAction } from "@/lib/team/actions";
+import { NO_ACTION, type ActionMode, type PendingAction, type RawAction } from "@/lib/team/actions";
+import { deliverFile, type Delivered } from "@/lib/team/deliver";
+import { loadReport, siteSpeeds } from "@/lib/team/report-data";
+import { REPORT_LABEL, isReportKind, reportFile, reportOutcome, type ReportFormat } from "@/lib/team/reports";
 import { siteHost } from "@/lib/seo/rank-data";
 import {
   ASSISTANT_SYSTEM,
@@ -26,7 +29,8 @@ import {
 } from "@/lib/team/assistant";
 import { LEVEL_LABEL, type HealthLevel, type HealthSignal } from "@/lib/team/client-health";
 import type { PlanOutput } from "@/lib/team/content-planner";
-import { gatherBriefFacts, reviewOpenWork } from "@/lib/team/daily";
+import { gatherBriefFacts, reviewOpenWork, runAccountManager, runTeamLead } from "@/lib/team/daily";
+import { can } from "@/lib/permissions";
 import { teamAgent } from "@/lib/team/roster";
 import { saveAgentRun } from "@/lib/team/runs";
 
@@ -40,7 +44,7 @@ export async function gatherAssistantFacts(organizationId: string, now: Date = n
   const today = await gatherBriefFacts(organizationId, review, now);
   const open = { in: [IncidentStatus.OPEN, IncidentStatus.ACKNOWLEDGED] };
 
-  const [clients, sites, gsc, ga4, tasks, tasksTotal, approvals, approvalsTotal, drafts, incidents, leadsBest, runs, invoices, invoicesEver] = await Promise.all([
+  const [clients, sites, gsc, ga4, tasks, tasksTotal, approvals, approvalsTotal, drafts, incidents, leadsBest, runs, invoices, invoicesEver, speeds] = await Promise.all([
     prisma.client.findMany({ where: { organizationId, isDemo: false }, select: { id: true, businessName: true, status: true, monthlyValue: true }, orderBy: { businessName: "asc" } }),
     prisma.site.findMany({ where: { organizationId, clientId: { not: null } }, select: { clientId: true, domain: true } }),
     prisma.gscProperty.findMany({ where: { organizationId, clientId: { not: null }, dataSource: "live", disconnectedAt: null }, select: { id: true, clientId: true, siteUrl: true, clicks28d: true, periodEnd: true } }),
@@ -80,6 +84,7 @@ export async function gatherAssistantFacts(organizationId: string, now: Date = n
     }),
     prisma.invoice.findMany({ where: { organizationId, status: InvoiceStatus.Open }, select: { dueAt: true, amount: true }, take: 500 }),
     prisma.invoice.count({ where: { organizationId } }),
+    siteSpeeds(organizationId),
   ]);
 
   // The searches each site was shown for most, from the last synced 28 days.
@@ -123,7 +128,7 @@ export async function gatherAssistantFacts(organizationId: string, now: Date = n
           .map((q) => ({ search: q.key, impressions: q.impressions, clicks: q.clicks, avgPosition: Math.round((q.position ?? 0) * 10) / 10 })),
         contentIdeasToPick: ((plan?.output as PlanOutput | undefined)?.options ?? [])
           .filter((o) => !o.decision)
-          .slice(0, 3)
+          .slice(0, 5)
           .map((o) => ({ title: o.title, search: o.target_keyword, impressions: o.totalImpressions })),
         health:
           checked && health?.level
@@ -144,6 +149,7 @@ export async function gatherAssistantFacts(organizationId: string, now: Date = n
     waitingForApproval: approvals.map((a) => ({ item: a.title.slice(0, 120), daysWaiting: days(a.createdAt, now) })),
     waitingForApprovalTotal: approvalsTotal,
     reportDrafts: drafts.map((r) => ({ client: r.client.businessName, month: monthNames(r.month) })),
+    siteSpeed: speeds.slice(0, 40).map((s) => ({ site: s.site, client: s.client, score: s.score, loadSeconds: s.lcpSeconds, slow: s.slow, checkedOn: s.checkedOn })),
     openSiteIssues: incidents.slice(0, 25).map((i) => ({
       issue: i.title.slice(0, 160),
       severity: i.severity,
@@ -198,6 +204,48 @@ export interface AskResult {
   runId?: string | null;
   /** Something the Assistant understood it should add, waiting for the owner's yes. */
   pending?: Pick<PendingAction, "title" | "lines" | "warning"> | null;
+  /** A report it made, for the app to offer as a download. */
+  file?: { kind: string; format: ReportFormat; client: string; name: string } | null;
+}
+
+const BRIEF_SAID: Record<"sent" | "failed" | "not_allowed", Record<AnswerLanguage, string>> = {
+  sent: { english: "The daily brief was sent to your alert channels.", roman_urdu: "Daily brief aap ke alert channels par bhej diya hai.", urdu_script: "آج کا بریف آپ کے الرٹ چینلز پر بھیج دیا ہے۔" },
+  failed: { english: "The brief could not be written just now.", roman_urdu: "Brief abhi nahi likha ja saka.", urdu_script: "بریف ابھی نہیں لکھا جا سکا۔" },
+  not_allowed: { english: "Your role cannot send the brief.", roman_urdu: "Aap ke role ko brief bhejne ki ijazat nahi.", urdu_script: "آپ کے رول کو بریف بھیجنے کی اجازت نہیں۔" },
+};
+
+/** Write today's brief and send it to the alert channels, as the "Send the brief now" button does. */
+async function sendBriefNow(organizationId: string, role: string | null | undefined, now: Date): Promise<"sent" | "failed" | "not_allowed"> {
+  if (!can(role, "automation.write")) return "not_allowed";
+  try {
+    await runAccountManager(organizationId, await runTeamLead(organizationId, now), { now });
+    return "sent";
+  } catch {
+    return "failed";
+  }
+}
+
+type SentReport = { ok: true; outcome: string; file: NonNullable<AskResult["file"]>; delivered: Delivered } | { ok: false; problem: string };
+
+/**
+ * Make the report the owner asked for and send it where they said. It goes
+ * only to the owner's own Telegram chat and alerts inbox. What happened is
+ * said by the tool, in the language of the conversation.
+ */
+async function sendReport(organizationId: string, raw: RawAction, mode: ActionMode, language: AnswerLanguage, now: Date): Promise<SentReport> {
+  if (!isReportKind(raw.report)) return { ok: false, problem: `I can send these reports: ${Object.values(REPORT_LABEL).join(", ")}. Which one do you want?` };
+  const loaded = await loadReport(organizationId, raw.report, raw.client, now);
+  if (!loaded.ok) return { ok: false, problem: loaded.problem };
+  const file = reportFile(loaded.table, raw.format, ownerDay(now));
+  // In Telegram the file always comes back into the chat; in the app "here" means the download button alone.
+  const where = { telegram: mode === "telegram" || raw.deliver === "telegram" || raw.deliver === "both", email: raw.deliver === "email" || raw.deliver === "both" };
+  const delivered = where.telegram || where.email ? await deliverFile(organizationId, file, { title: loaded.table.title, text: loaded.table.subtitle[0] ?? "" }, where) : {};
+  return {
+    ok: true,
+    delivered,
+    file: { kind: raw.report, format: raw.format, client: raw.client.trim(), name: file.name },
+    outcome: reportOutcome(language, { label: REPORT_LABEL[raw.report], count: loaded.table.count, format: raw.format, ...delivered, downloadHere: mode === "app" }),
+  };
 }
 
 /**
@@ -229,18 +277,25 @@ export async function answerQuestion(input: AskInput): Promise<AskResult> {
   if (gate === "limited") return { answer: limitMessage(style, question), language: ruleLanguage(style, question), provider: "rules", limited: true };
 
   const facts = await gatherAssistantFacts(input.organizationId, now);
-  // Adding things is offered only in the app, to a signed-in person; Telegram stays read-only.
-  const allowActions = !!input.actor && input.channel.startsWith("app_");
-  const ai = await aiStructured(ASSISTANT_SYSTEM, assistantPrompt(facts, question, style, tidyHistory(input.history), allowActions), assistantSchema, "low");
+  // In the app a signed-in person can have things added (each after a yes) and reports sent; in Telegram only reports.
+  const mode: ActionMode = input.channel.startsWith("telegram") ? "telegram" : input.actor ? "app" : "none";
+  const ai = await aiStructured(ASSISTANT_SYSTEM, assistantPrompt(facts, question, style, tidyHistory(input.history), mode), assistantSchema, "low");
   const provider: "anthropic" | "rules" = ai && ai.value.answer.trim() ? "anthropic" : "rules";
+  const raw: RawAction = provider === "anthropic" ? (ai!.value.action ?? NO_ACTION) : NO_ACTION;
+  const said = tidyAnswer(provider === "anthropic" ? ai!.value.answer : ruleAnswer(facts, style, question));
+  const saidIn = provider === "anthropic" ? answerLanguage(said, ai!.value.language) : ruleLanguage(style, question);
 
   // What it understood it should add is checked here and kept as a proposal; nothing is saved without a yes.
-  const prepared = allowActions && provider === "anthropic" ? await prepareAction(input.organizationId, ai!.value.action ?? NO_ACTION, input.actor!, now) : null;
+  const prepared = mode === "app" ? await prepareAction(input.organizationId, raw, input.actor!, now) : null;
   const pendingAction = prepared?.ok ? prepared.pending : null;
-  const problem = prepared && !prepared.ok ? prepared.problem : null;
+  // A report is made and sent now: it reads data and goes only to the owner's own channels.
+  const report = mode !== "none" && raw.type === "send_report" ? await sendReport(input.organizationId, raw, mode, saidIn, now) : null;
+  const problem = prepared && !prepared.ok ? prepared.problem : report && !report.ok ? report.problem : null;
+  // The brief, too, is sent now: to the owner's own alert channels, like the button on the AI Team page.
+  const brief = mode === "app" && raw.type === "send_brief" ? await sendBriefNow(input.organizationId, input.actor!.role, now) : null;
 
-  const answer = problem ?? tidyAnswer(provider === "anthropic" ? ai!.value.answer : ruleAnswer(facts, style, question));
-  const language = problem ? "english" : provider === "anthropic" ? answerLanguage(answer, ai!.value.language) : ruleLanguage(style, question);
+  const answer = problem ?? (report?.ok ? `${said} ${report.outcome}` : brief ? `${brief === "sent" ? `${said} ` : ""}${BRIEF_SAID[brief][saidIn]}` : said);
+  const language = problem ? "english" : saidIn;
 
   const runId = await saveAgentRun({
     organizationId: input.organizationId,
@@ -248,7 +303,7 @@ export async function answerQuestion(input: AskInput): Promise<AskResult> {
     period: input.dedupeKey ?? null,
     provider,
     headline: question.slice(0, 200),
-    output: { question, answer, language, channel: input.channel, style, ...(pendingAction ? { pendingAction } : {}) },
+    output: { question, answer, language, channel: input.channel, style, ...(pendingAction ? { pendingAction } : {}), ...(report?.ok ? { report: { ...report.file, delivered: report.delivered } } : {}), ...(brief ? { brief } : {}) },
     tokensUsed: ai?.tokensUsed,
     costEstimate: ai?.costEstimate,
   });
@@ -267,5 +322,5 @@ export async function answerQuestion(input: AskInput): Promise<AskResult> {
 
   // Without its stored record a proposal could not be confirmed, so it is not offered.
   const pending = pendingAction && runId ? { title: pendingAction.title, lines: pendingAction.lines, warning: pendingAction.warning } : null;
-  return { answer, language, provider, runId, pending };
+  return { answer, language, provider, runId, pending, file: report?.ok && mode === "app" ? report.file : null };
 }

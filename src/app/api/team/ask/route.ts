@@ -55,5 +55,9 @@ export async function POST(req: Request) {
     limited: !!result.limited,
     // Something it understood it should add: shown with Confirm and Cancel, saved only on Confirm.
     pending: result.pending ? { runId: result.runId, ...result.pending } : null,
+    // A report it made: the same file it sent, offered here as a download.
+    file: result.file
+      ? { name: result.file.name, url: `/api/team/report?kind=${encodeURIComponent(result.file.kind)}&format=${result.file.format}${result.file.client ? `&client=${encodeURIComponent(result.file.client)}` : ""}` }
+      : null,
   });
 }

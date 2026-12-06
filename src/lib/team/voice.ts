@@ -21,6 +21,8 @@ export type SpokenLanguage = "urdu_script" | "english";
 
 /** Google's Urdu voices are listed under ur-IN; the script and the words are the same Urdu. */
 const LANGUAGE_CODE: Record<SpokenLanguage, string> = { urdu_script: "ur-IN", english: "en-US" };
+/** The more natural voice for each language, asked for by name; if Google no longer has it, the language's default is used. */
+const PREFERRED_VOICE: Record<SpokenLanguage, string> = { urdu_script: "ur-IN-Wavenet-A", english: "en-US-Neural2-C" };
 
 export type Speech =
   | { ok: true; audioBase64: string; mime: "audio/mpeg" }
@@ -31,17 +33,21 @@ const isDisabled = (status: number, body: string) => status === 403 && /SERVICE_
 export async function synthesizeSpeech(text: string, language: SpokenLanguage, env: Env = process.env, fetchImpl: FetchLike = fetch): Promise<Speech> {
   const token = await getGoogleAccessToken(SCOPE, env, fetchImpl);
   if (!token.ok) return { ok: false, kind: token.kind === "not_configured" ? "not_configured" : "error", detail: token.detail };
-  try {
-    const res = await fetchImpl(ENDPOINT, {
+  const ask = (named: boolean) =>
+    fetchImpl(ENDPOINT, {
       method: "POST",
       headers: { authorization: `Bearer ${token.token}`, "content-type": "application/json" },
       body: JSON.stringify({
         input: { text: text.slice(0, MAX_SPOKEN_CHARS) },
-        voice: { languageCode: LANGUAGE_CODE[language] },
+        voice: { languageCode: LANGUAGE_CODE[language], ...(named ? { name: PREFERRED_VOICE[language] } : {}) },
         audioConfig: { audioEncoding: "MP3", speakingRate: 0.95 },
       }),
       signal: AbortSignal.timeout(20_000),
     });
+  try {
+    let res = await ask(true);
+    // 400 means the named voice is not offered: fall back to the language's own default.
+    if (res.status === 400) res = await ask(false);
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       if (isDisabled(res.status, body)) return { ok: false, kind: "disabled", detail: "The Text-to-Speech API is not enabled on the Google Cloud project" };

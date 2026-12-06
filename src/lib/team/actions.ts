@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { REPORT_GUIDE } from "@/lib/team/report-kinds";
 
 /**
  * What the Assistant may add to the tool when the owner tells it to, without
@@ -11,7 +12,7 @@ import { z } from "zod";
  * these are money and client records.
  */
 
-export const ACTION_TYPES = ["none", "record_payment", "add_task", "add_lead"] as const;
+export const ACTION_TYPES = ["none", "record_payment", "add_task", "add_lead", "complete_task", "decide_approval", "draft_outreach", "pick_content", "send_brief", "send_report"] as const;
 export type ActionType = (typeof ACTION_TYPES)[number];
 
 /** One flat object, so the model's reply always has the same keys; the fields a type does not use are left empty. */
@@ -33,6 +34,13 @@ export const actionSchema = z.object({
   phone: z.string(),
   email: z.string(),
   website: z.string(),
+  report: z.string(),
+  format: z.enum(["pdf", "excel"]),
+  deliver: z.enum(["here", "telegram", "email", "both"]),
+  approval: z.string(),
+  decision: z.enum(["approve", "reject"]),
+  lead: z.string(),
+  idea: z.string(),
 });
 
 export type RawAction = z.infer<typeof actionSchema>;
@@ -55,20 +63,48 @@ export const NO_ACTION: RawAction = {
   phone: "",
   email: "",
   website: "",
+  report: "",
+  format: "pdf",
+  deliver: "here",
+  approval: "",
+  // Only read for decide_approval; the harmless one is the default.
+  decision: "reject",
+  lead: "",
+  idea: "",
 };
+
+const REPORT_RULES = `- send_report: the owner asks for a list or a report as a file (a PDF, an Excel sheet, "send me", "email me", "bhej do"). report is one of these names:
+${REPORT_GUIDE}
+  format is "excel" when they ask for Excel or a sheet, otherwise "pdf". deliver is "email" when they say email, "telegram" when they say Telegram, "both" when they say both, and "telegram" when they name no place. client is a client's name copied exactly from the data when they want it for one client, otherwise empty.
+  The file is made and sent by the tool straight away, without a confirmation: it only goes to the owner's own Telegram chat and alerts inbox. In "answer", say in one or two sentences what the report shows, with the main number from the data. Do not say that you are sending it, will send it or have sent it: the tool adds what happened itself, after your answer. If no report in the list fits what they asked for, set type "none" and say which reports you can send.`;
 
 export const ACTION_RULES = `What you can add to the tool, when the owner tells you to and only then. You fill in "action"; nothing is saved until the owner confirms it on the screen.
 - record_payment: a client paid money. client is the client's name copied exactly from the data. amount is the money received, as a number. date is the day it was received as YYYY-MM-DD. Today is "ownerDate" in the data (the owner's own date, which can be a day ahead of the UTC time in "asOf"): use it when no day was said or they said "aaj" or "today", and the day before it for "kal" or "yesterday". remaining is how much the owner said is still owed, and remaining_given is true only when they said it.
 - add_task: client (copied exactly from the data), task_title (short, starting with a verb), task_details (only what they said beyond the title; empty when there was nothing more), due_date as YYYY-MM-DD counted from "ownerDate" or empty, priority.
 - add_lead: a business that might become a client. business, city, state, niche, phone, email, website: what was said, and empty for what was not.
+- complete_task: the owner says a task is done. client is copied exactly from the data, and task_title is the task's title copied exactly from "openTasks" in the data. If you cannot tell which task they mean, set type "none" and ask.
+- decide_approval: the owner says yes or no to ONE item waiting in Review & Approvals (an outreach email, a fix). approval is the item's name copied exactly from "waitingForApproval" in the data; decision is "approve" or "reject". One item at a time: for "approve all" or several at once, set type "none" and say that each one is approved by name, or on the Review & Approvals page.
+- draft_outreach: the owner wants an outreach email drafted for a lead. lead is the business name they said. The draft goes to Review & Approvals; nothing is sent.
+- pick_content: the owner wants one of the Content Planner's ideas written ("ye wala likhwa do", "write the attic one", "is par content banao"). You do not write the content: picking the idea puts it in the Content Pipeline with a writing task, and that is what they are asking for. client is copied exactly from the data, and idea is the idea's title copied exactly from that client's "contentIdeasToPick". If no idea there fits what they said, set type "none" and name the ideas that are waiting. When they name an idea and say to write it, that is the instruction: fill in pick_content now and do not ask whether they want it.
+- send_brief: the owner asks for the daily brief now. It is written and sent to the owner's alert channels straight away, without a confirmation. In "answer", say in one sentence that the brief is being prepared; the tool adds whether it went.
+${REPORT_RULES}
 Rules for actions:
 - A question is not an instruction: "how much did Polar pay?" is answered from the data with type "none".
-- In "answer", say in one or two sentences what you understood (who, how much, which day) and ask the owner to confirm. Never say it is done, saved or added: it is not, until they confirm.
+- For record_payment, add_task, add_lead, complete_task, decide_approval, draft_outreach and pick_content: in "answer", say in one or two sentences what you understood (who, how much, which day) and ask the owner to confirm. Never say it is done, saved or added: it is not, until they confirm.
 - Use only what the owner said. Never compute, round or guess an amount, and never pick a client they did not name. If the client is unclear or not in the data, or the amount is missing, set type "none" and ask for exactly that in the answer.
-- Anything else the owner wants added or changed (approving, sending an email, uploading a file of leads, editing a website) is type "none": say that it cannot be done by voice yet and name the page where they can do it. Leads from a file are uploaded on the Leads page.
+- Anything else the owner wants done (sending an email to a client or a prospect yourself, approving several things at once, uploading a file of leads, editing a website, changing an invoice) is type "none": say that it cannot be done by voice yet and name the page where they can do it. Leads from a file are uploaded on the Leads page.
 - When the owner did not ask for anything to be added, type is "none" and every other field of action is empty or zero.`;
 
-export const NO_ACTIONS_HERE = `You cannot add or change anything from here. Set action.type to "none" and leave its other fields empty. If the owner asks you to add something (a payment, a task, a lead), say that this is done in the app, by typing or speaking to the Assistant there.`;
+/** Where nobody is signed in: answers only. */
+export const NO_ACTIONS_HERE = `You cannot add, change or send anything from here. Set action.type to "none" and leave its other fields empty. If the owner asks for that, say it is done in the app, by typing or speaking to the Assistant there.`;
+
+/** Where the Assistant is being asked: decides what it may do besides answering. */
+export type ActionMode = "app" | "telegram" | "none";
+
+/** Telegram: reports can be sent to the chat, but nothing is added or changed from there. */
+export const TELEGRAM_ACTION_RULES = `From here you can do one thing besides answering: send a report as a file into this chat. You fill in "action".
+${REPORT_RULES}
+You cannot add or change anything from here: no payment, task or lead. If the owner asks for that, set action.type to "none" and say that it is done in the app, by typing or speaking to the Assistant there. When no report was asked for, type is "none" and every other field of action is empty or zero.`;
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -96,6 +132,21 @@ export function dayFrom(text: string, now: Date): string | null {
 }
 
 const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+/**
+ * The one item of a list the owner named: its exact name first, otherwise
+ * the only one whose name contains what was said. Null when nothing was
+ * said; "many" or "none" when it cannot be told, never a guess.
+ */
+export function pickByName<T>(said: string, items: T[], nameOf: (item: T) => string): { item: T } | { many: T[] } | { none: true } {
+  const want = squash(said);
+  if (!want) return { none: true };
+  const exact = items.filter((i) => squash(nameOf(i)) === want);
+  if (exact.length === 1) return { item: exact[0]! };
+  const near = exact.length > 1 ? exact : items.filter((i) => squash(nameOf(i)).includes(want));
+  if (near.length === 1) return { item: near[0]! };
+  return near.length > 1 ? { many: near } : { none: true };
+}
 
 /**
  * The client the owner named. An exact name wins; otherwise the one client
@@ -200,7 +251,11 @@ export function planPayment(open: OpenInvoice[], paidCents: number, remainingCen
 export type PendingData =
   | { kind: "record_payment"; clientId: string; client: string; paidCents: number; remainingCents: number | null; day: string; ops: PaymentOp[] }
   | { kind: "add_task"; clientId: string; client: string; title: string; details: string; dueDate: string | null; priority: "Low" | "Medium" | "High" }
-  | { kind: "add_lead"; business: string; city: string; state: string; niche: string; phone: string | null; email: string | null; website: string | null };
+  | { kind: "add_lead"; business: string; city: string; state: string; niche: string; phone: string | null; email: string | null; website: string | null }
+  | { kind: "complete_task"; taskId: string; client: string; title: string }
+  | { kind: "decide_approval"; approvalId: string; title: string; decision: "approve" | "reject" }
+  | { kind: "draft_outreach"; leadId: string; business: string }
+  | { kind: "pick_content"; runId: string; index: number; client: string; title: string };
 
 export interface PendingAction {
   data: PendingData;

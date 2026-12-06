@@ -1,4 +1,7 @@
-import { InvoiceStatus, LeadStatus, Prisma, TaskPriority } from "@prisma/client";
+import { ApprovalStatus, InvoiceStatus, LeadStatus, Prisma, TaskPriority, TaskStatus } from "@prisma/client";
+import { decideApproval } from "@/lib/approvals/decide";
+import { liveSendingEnabled } from "@/lib/outreach/engine";
+import { queueOutreachDraft } from "@/lib/prospecting/drafts";
 import { writeAuditLog } from "@/lib/audit";
 import { can, type Action } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
@@ -8,6 +11,7 @@ import {
   dayFrom,
   dollars,
   matchClient,
+  pickByName,
   planPayment,
   type OpenInvoice,
   type PaymentOp,
@@ -15,6 +19,9 @@ import {
   type PendingData,
   type RawAction,
 } from "@/lib/team/actions";
+import { optionNumbers } from "@/lib/team/content-plan";
+import { decidePlanOption, type PlanOutput } from "@/lib/team/content-planner";
+import { settleTask } from "@/lib/team/task-check";
 
 /**
  * The Assistant's actions, with the database: turning what Claude understood
@@ -26,11 +33,23 @@ import {
  * as they were).
  */
 
-const NEEDS: Record<PendingData["kind"], Action> = { record_payment: "invoice.write", add_task: "task.write", add_lead: "lead.write" };
+const NEEDS: Record<PendingData["kind"], Action> = {
+  record_payment: "invoice.write",
+  add_task: "task.write",
+  add_lead: "lead.write",
+  complete_task: "task.write",
+  decide_approval: "approval.decide",
+  draft_outreach: "approval.request",
+  pick_content: "task.write",
+};
 const NOT_ALLOWED: Record<PendingData["kind"], string> = {
   record_payment: "Your role cannot record payments.",
   add_task: "Your role cannot add tasks.",
   add_lead: "Your role cannot add leads.",
+  complete_task: "Your role cannot close tasks.",
+  decide_approval: "Your role cannot approve or reject.",
+  draft_outreach: "Your role cannot ask for an outreach draft.",
+  pick_content: "Your role cannot add content to the pipeline.",
 };
 
 export type Prepared = { ok: true; pending: PendingAction } | { ok: false; problem: string };
@@ -60,7 +79,8 @@ async function openInvoices(organizationId: string, clientId: string): Promise<O
  * done as said, or the proposal to show them.
  */
 export async function prepareAction(organizationId: string, raw: RawAction, user: { id: string | null; role: string | null | undefined }, now: Date = new Date()): Promise<Prepared | null> {
-  if (raw.type === "none") return null;
+  // A report and the brief are made and sent at once (ask.ts); they are not proposals.
+  if (raw.type === "none" || raw.type === "send_report" || raw.type === "send_brief") return null;
   if (!can(user.role, NEEDS[raw.type])) return { ok: false, problem: NOT_ALLOWED[raw.type] };
   const base = { status: "pending" as const, expiresAt: new Date(now.getTime() + PENDING_MINUTES * 60_000).toISOString(), askedBy: user.id };
 
@@ -98,10 +118,133 @@ export async function prepareAction(organizationId: string, raw: RawAction, user
     };
   }
 
+  if (raw.type === "decide_approval") {
+    const waiting = await prisma.approvalRequest.findMany({
+      where: { organizationId, status: ApprovalStatus.PENDING },
+      select: { id: true, title: true, kind: true, payload: true },
+      orderBy: { createdAt: "asc" },
+      take: 300,
+    });
+    if (waiting.length === 0) return { ok: false, problem: "Nothing is waiting in Review & Approvals." };
+    const picked = pickByName(raw.approval, waiting, (a) => a.title);
+    if (!("item" in picked)) {
+      const list = ("many" in picked ? picked.many : waiting).slice(0, 5).map((a) => `"${a.title}"`).join(", ");
+      return { ok: false, problem: "many" in picked ? `More than one waiting item matches: ${list}. Say which one.` : `Which waiting item do you mean? They include: ${list}.` };
+    }
+    const item = picked.item;
+    const outreach = item.kind === "outreach_email";
+    const email = (item.payload ?? {}) as { to?: string; subject?: string };
+    // With sending switched on, a yes sends an email to a prospect: that yes is given where the whole email can be read.
+    if (raw.decision === "approve" && outreach && liveSendingEnabled()) {
+      return { ok: false, problem: `Outreach sending is switched on, so approving "${item.title}" would send the email. Read it and approve it on the Review & Approvals page.` };
+    }
+    return {
+      ok: true,
+      pending: {
+        ...base,
+        data: { kind: "decide_approval", approvalId: item.id, title: item.title, decision: raw.decision },
+        title: `${raw.decision === "approve" ? "Approve" : "Reject"}: ${item.title}`,
+        lines: outreach ? [`To: ${email.to ?? "no email address on the lead"}`, `Subject: ${email.subject ?? "-"}`] : [`Kind: ${item.kind.replace(/_/g, " ")}`],
+        warning:
+          raw.decision === "reject"
+            ? "Rejecting sends nothing and changes nothing else."
+            : outreach
+              ? "Outreach sending is switched off: approving schedules this email, and nothing is sent now. You have not been shown the email's text here: it is on the Review & Approvals page."
+              : null,
+      },
+    };
+  }
+
+  if (raw.type === "draft_outreach") {
+    const said = clean(raw.lead, 160);
+    if (!said) return { ok: false, problem: "Which lead should the outreach email be drafted for?" };
+    const leads = await prisma.lead.findMany({
+      where: { organizationId, isDemo: false, businessName: { contains: said.split(" ")[0]!, mode: "insensitive" } },
+      select: { id: true, businessName: true, city: true, email: true },
+      take: 200,
+    });
+    const picked = pickByName(said, leads, (l) => l.businessName);
+    if (!("item" in picked)) {
+      return {
+        ok: false,
+        problem: "many" in picked ? `More than one lead matches "${said}": ${picked.many.slice(0, 5).map((l) => l.businessName).join(", ")}. Say the full name.` : `There is no lead called "${said}" in the tool.`,
+      };
+    }
+    const lead = picked.item;
+    return {
+      ok: true,
+      pending: {
+        ...base,
+        data: { kind: "draft_outreach", leadId: lead.id, business: lead.businessName },
+        title: `Draft an outreach email for ${lead.businessName}`,
+        lines: [`Lead: ${lead.businessName}${lead.city ? `, ${lead.city}` : ""}`, lead.email ? `Email on the lead: ${lead.email}` : "The lead has no email address, so the draft could not be sent even when approved."],
+        warning: "The draft is written from the lead's stored evidence and goes to Review & Approvals. Nothing is sent.",
+      },
+    };
+  }
+
   const clients = await prisma.client.findMany({ where: { organizationId, isDemo: false }, select: { id: true, businessName: true } });
   const found = matchClient(raw.client, clients);
   if ("problem" in found) return { ok: false, problem: found.problem };
   const client = found.client;
+
+  if (raw.type === "pick_content") {
+    const run = await prisma.agentRun.findFirst({
+      where: { organizationId, agent: "content_planner", clientId: client.id, status: "ok" },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, output: true },
+    });
+    const options = ((run?.output ?? {}) as PlanOutput).options ?? [];
+    const open = options.map((o, index) => ({ o, index })).filter((x) => !x.o.decision);
+    if (!run || open.length === 0) return { ok: false, problem: `${client.businessName} has no content idea waiting to be picked.` };
+    const picked = pickByName(raw.idea, open, (x) => x.o.title);
+    if (!("item" in picked)) {
+      return { ok: false, problem: `Which content idea for ${client.businessName}? The ones waiting are: ${open.map((x) => `"${x.o.title}"`).join(", ")}.` };
+    }
+    const { o, index } = picked.item;
+    return {
+      ok: true,
+      pending: {
+        ...base,
+        data: { kind: "pick_content", runId: run.id, index, client: client.businessName, title: o.title },
+        title: `Write this content for ${client.businessName}`,
+        lines: [`Idea: ${o.title}`, optionNumbers(o)],
+        warning: "It goes to the Content Pipeline with a writing task in Delivery. Nothing is published.",
+      },
+    };
+  }
+
+  if (raw.type === "complete_task") {
+    const said = clean(raw.task_title, 190);
+    const open = await prisma.task.findMany({
+      where: { organizationId, clientId: client.id, isDemo: false, status: { not: TaskStatus.Completed } },
+      select: { id: true, title: true },
+      orderBy: { createdAt: "asc" },
+      take: 300,
+    });
+    const lower = said.toLowerCase();
+    const exact = open.filter((t) => t.title.toLowerCase() === lower);
+    const near = exact.length ? exact : lower ? open.filter((t) => t.title.toLowerCase().includes(lower)) : [];
+    if (near.length !== 1) {
+      const list = (near.length ? near : open).slice(0, 5).map((t) => `"${t.title}"`).join(", ");
+      return {
+        ok: false,
+        problem: open.length === 0 ? `${client.businessName} has no open task.` : near.length > 1 ? `More than one open task for ${client.businessName} matches: ${list}. Say which one.` : `Which task for ${client.businessName} is done? Open ones include: ${list}.`,
+      };
+    }
+    const task = near[0]!;
+    const fromCheck = (await prisma.incident.count({ where: { organizationId, taskId: task.id } })) > 0;
+    return {
+      ok: true,
+      pending: {
+        ...base,
+        data: { kind: "complete_task", taskId: task.id, client: client.businessName, title: task.title },
+        title: `Mark a task done for ${client.businessName}`,
+        lines: [`Task: ${task.title}`],
+        warning: fromCheck ? "This task came from a website check, so the check is run first and the task closes only if it passes." : null,
+      },
+    };
+  }
 
   if (raw.type === "add_task") {
     const title = clean(raw.task_title, 190);
@@ -226,6 +369,43 @@ export async function decideAction(organizationId: string, runId: string, decisi
 
   let message: string;
   let entity: { name: string; id: string | null };
+
+  if (d.kind === "complete_task") {
+    // The same path as the "Mark done" button: a task that came from a check closes only if the check passes.
+    const settled = await settleTask(organizationId, d.taskId, "done", user.id, now);
+    const done = settled.outcome === "done" || settled.outcome === "passed";
+    await settle(done ? "done" : "cancelled", settled.message);
+    return { ok: done, message: settled.message };
+  }
+
+  if (d.kind === "decide_approval") {
+    // The same path as the buttons in Review & Approvals, with every one of its locks.
+    const decided = await decideApproval({ organizationId, id: d.approvalId, decision: d.decision === "approve" ? "APPROVED" : "REJECTED", userId: user.id, note: "Decided through the Assistant" });
+    const text = decided.ok ? (d.decision === "approve" ? `"${d.title}": ${decided.outcome}.` : `Rejected "${d.title}". Nothing was sent or changed.`) : decided.status === 404 ? "That item is no longer in Review & Approvals." : `"${d.title}" was ${decided.error.toLowerCase()}.`;
+    await settle(decided.ok ? "done" : "cancelled", text);
+    return { ok: decided.ok, message: text };
+  }
+
+  if (d.kind === "draft_outreach") {
+    const drafted = await queueOutreachDraft({ organizationId, leadId: d.leadId, requestedBy: user.id });
+    const text = drafted.ok
+      ? drafted.created
+        ? `Drafted an outreach email for ${d.business}: "${drafted.subject}". It is waiting in Review & Approvals; nothing was sent.`
+        : `A draft for ${d.business} is already waiting in Review & Approvals.`
+      : drafted.reason === "suppressed"
+        ? `${d.business} is on the do-not-email list, so no email was drafted.`
+        : drafted.reason === "no_email"
+          ? `${d.business} has no email address, so no email was drafted.`
+          : `${d.business} is no longer in Leads.`;
+    await settle(drafted.ok ? "done" : "cancelled", text);
+    return { ok: drafted.ok, message: text };
+  }
+
+  if (d.kind === "pick_content") {
+    const chosen = await decidePlanOption(organizationId, d.runId, d.index, "add", user.id);
+    await settle(chosen.ok ? "done" : "cancelled", chosen.message);
+    return chosen;
+  }
 
   if (d.kind === "add_task") {
     const task = await prisma.task.create({

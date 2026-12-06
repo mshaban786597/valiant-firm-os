@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Mic, Square, Volume2 } from "lucide-react";
+import { Download, Mic, Square, Volume2 } from "lucide-react";
 import { errorMessageFromResponse } from "@/lib/api-error";
 import { yesOrNo } from "@/lib/team/actions";
 
@@ -24,6 +24,8 @@ interface Exchange {
   pending: Pending | null;
   /** What happened to it once the owner answered. */
   outcome: { text: string; ok: boolean } | null;
+  /** A report the Assistant made, to open or save from here. */
+  file: { name: string; url: string } | null;
 }
 
 /** The part of the browser's speech recognition this box uses. Chrome and Edge have it; Firefox does not. */
@@ -147,7 +149,12 @@ export function AskTeam({ compact = false }: { compact?: boolean }) {
   );
 
   const voiceFor = useCallback(
-    (language: AnswerLanguage) => (language === "roman_urdu" ? null : voices.find((v) => v.lang.toLowerCase().replace("_", "-").startsWith(language === "urdu_script" ? "ur" : "en")) ?? null),
+    (language: AnswerLanguage) => {
+      if (language === "roman_urdu") return null;
+      const mine = voices.filter((v) => v.lang.toLowerCase().replace("_", "-").startsWith(language === "urdu_script" ? "ur" : "en"));
+      // A device often has two voices for a language: the one that is not built in is the more natural.
+      return mine.find((v) => !v.localService) ?? mine[0] ?? null;
+    },
     [voices],
   );
   /** Roman Urdu cannot be read by any voice; the rest can, by the device or by the server. */
@@ -158,10 +165,14 @@ export function AskTeam({ compact = false }: { compact?: boolean }) {
       stopSpeaking();
       if (language === "roman_urdu") return;
       const voice = voiceFor(language);
-      if (voice && "speechSynthesis" in window) {
+      // Urdu sounds better from the server's voice than from most phones' own, so that is used when it is switched on.
+      const preferServer = language === "urdu_script" && serverVoiceReady;
+      if (voice && !preferServer && "speechSynthesis" in window) {
         const say = new SpeechSynthesisUtterance(text);
         say.voice = voice;
         say.lang = voice.lang.replace("_", "-");
+        // A little slower than the default: phone voices rush Urdu.
+        say.rate = language === "urdu_script" ? 0.9 : 1;
         say.onend = () => setSpeaking(false);
         say.onerror = () => setSpeaking(false);
         setSpeaking(true);
@@ -247,8 +258,8 @@ export function AskTeam({ compact = false }: { compact?: boolean }) {
           }),
         });
         if (!res.ok) return setError(await errorMessageFromResponse(res));
-        const data = (await res.json()) as { answer: string; language: AnswerLanguage; provider: "anthropic" | "rules"; pending: Pending | null };
-        setExchanges((list) => [{ question: q, answer: data.answer, language: data.language, provider: data.provider, pending: data.pending, outcome: null }, ...list].slice(0, 6));
+        const data = (await res.json()) as { answer: string; language: AnswerLanguage; provider: "anthropic" | "rules"; pending: Pending | null; file: { name: string; url: string } | null };
+        setExchanges((list) => [{ question: q, answer: data.answer, language: data.language, provider: data.provider, pending: data.pending, outcome: null, file: data.file ?? null }, ...list].slice(0, 6));
         setQuestion("");
         if (via === "voice") void speak(data.answer, data.language);
       } catch {
@@ -360,8 +371,9 @@ export function AskTeam({ compact = false }: { compact?: boolean }) {
       {!canListen ? <p className="mt-2 text-xs text-muted">This browser cannot listen, so the microphone is off. Type the question, or open the tool in Chrome.</p> : null}
       {canListen && lang === "ur" && !canSpeak("urdu_script") ? (
         <p className="mt-2 text-xs text-muted">
-          Nothing here can read Urdu aloud yet, so a spoken Urdu question is answered on screen in Roman Urdu. To hear it: install an Urdu voice on this device (on
-          Android: Settings, then Text-to-speech output, then install voice data for Urdu), or have Google Text-to-Speech switched on for the tool.
+          Nothing here can read Urdu aloud yet, so a spoken Urdu question is answered on screen in Roman Urdu. To hear it: have Google Text-to-Speech switched on for
+          the tool (the clearest Urdu voice), or install an Urdu voice on this device (on Android: Settings, then Text-to-speech output, then install voice data for
+          Urdu).
         </p>
       ) : null}
       {error ? <p className="mt-2 text-xs text-valiant dark:text-red-300">{error}</p> : null}
@@ -402,6 +414,12 @@ export function AskTeam({ compact = false }: { compact?: boolean }) {
                 </div>
               ) : null}
               {x.outcome ? <p className={`mt-2 text-sm font-medium ${x.outcome.ok ? "" : "text-valiant dark:text-red-300"}`}>{x.outcome.text}</p> : null}
+              {x.file ? (
+                <a href={x.file.url} download={x.file.name} className="mt-2 inline-flex items-center gap-2 rounded-lg border border-card-border bg-background px-3 py-2 text-xs font-semibold hover:border-valiant/40">
+                  <Download size={14} />
+                  {x.file.name}
+                </a>
+              ) : null}
 
               <div className="mt-1 flex items-center gap-3 text-xs text-muted">
                 <span>{x.provider === "anthropic" ? "Answered by Claude from the tool's data just now." : "Claude was not available: these are the main counts only."}</span>
@@ -417,8 +435,8 @@ export function AskTeam({ compact = false }: { compact?: boolean }) {
         </div>
       ) : compact ? null : (
         <p className="mt-3 text-xs text-muted">
-          It answers from what the tool holds right now. Tell it a client paid, or to add a task or a lead, and it shows what it understood and saves only when you
-          confirm. Approving, sending and everything else stay on their own pages.
+          It answers from what the tool holds right now. Ask for a report (&quot;slow websites ki PDF bhejo&quot;) and it sends the file to your Telegram or email.
+          Tell it a client paid, a task is done, or to add a task or a lead, and it shows what it understood and saves only when you confirm.
         </p>
       )}
     </div>

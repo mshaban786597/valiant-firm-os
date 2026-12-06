@@ -131,12 +131,12 @@ export const TEAM: TeamAgent[] = [
   {
     id: "assistant",
     name: "Assistant",
-    role: "Answers your questions about what is in the tool, typed or spoken, in English or Urdu, and adds a payment, a task or a lead when you tell it to.",
+    role: "Answers your questions about what is in the tool, typed or spoken, in English or Urdu, sends you reports as PDF or Excel, and does what you tell it inside the tool: a payment, a task, a lead, a task done, a yes or no to a waiting item, an outreach draft, a content idea.",
     reads: "The same facts as the daily brief, plus every client's numbers and health level, open tasks, approvals, report drafts, site issues, leads and the other agents' latest work",
-    produces: "An answer anywhere in the app (read aloud when you used the microphone) or a reply in Telegram; in the app, a payment, task or lead you confirmed",
+    produces: "An answer anywhere in the app (read aloud when you used the microphone) or a reply in Telegram; report files to your Telegram or alerts inbox; in the app, whatever you confirmed",
     schedule: "Whenever you ask, up to 100 questions a day",
     how: "Claude answers from the tool's data as it is at that moment. Without Claude it can only give the main counts.",
-    needsYou: "It shows what it understood before saving anything: a payment, a task or a lead is added only when you confirm. Approving, sending and everything else stay on their own pages.",
+    needsYou: "It shows what it understood before saving anything, and saves only when you confirm. It approves one named item at a time, and never an outreach email while outreach sending is switched on. It does not email clients or prospects.",
   },
 ];
 

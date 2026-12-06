@@ -41,6 +41,10 @@ never run `npm run pilots` or `npm run db:seed:demo` against it, and no sample d
     fills in, payment rules) + `act.ts` (proposal, then save on the owner's yes via
     `/api/team/act`). It never saves without that confirmation, and only in the app, not Telegram.
     `voice.ts` reads answers aloud through Google Text-to-Speech when the device has no voice.
+    Reports as files: `reports.ts` (kinds, PDF/Excel) + `report-data.ts` (rows) + `deliver.ts`
+    (only to TELEGRAM_CHAT_ID and ALERT_EMAIL_TO, never an address from a request);
+    `GET /api/team/report`. Approve/reject goes through `lib/approvals/decide.ts`, the same
+    code as the page's button; by voice it refuses to approve outreach while live sending is on.
   - `telegram/*` — the alerts bot answering questions: `POST /api/telegram/webhook`
     (secret-gated, only the alerts chat is answered), voice notes via Google Speech-to-Text.
   - `audit.ts`, `telemetry.ts`, `api-logger.ts` — audit + observability.
