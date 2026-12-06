@@ -14,6 +14,8 @@ const bodySchema = z.object({
   via: z.enum(["text", "voice"]).default("text"),
   /** How to write the reply; "match" follows the question. */
   style: z.enum(["match", "english", "roman_urdu", "urdu_script"]).default("match"),
+  /** The last few questions and answers, so "and the others?" is understood. */
+  history: z.array(z.object({ question: z.string().max(700), answer: z.string().max(3000) })).max(6).optional(),
 });
 
 /**
@@ -32,6 +34,8 @@ export async function POST(req: Request) {
     question: parsed.data.question,
     channel: parsed.data.via === "voice" ? "app_voice" : "app_text",
     style: parsed.data.style,
+    history: parsed.data.history,
+    actor: { id: org.userId, role: org.session.role },
   });
   if (!result.limited) {
     await writeAuditLog({
@@ -43,5 +47,13 @@ export async function POST(req: Request) {
       meta: { via: parsed.data.via, provider: result.provider },
     });
   }
-  return NextResponse.json({ ok: true, answer: result.answer, language: result.language, provider: result.provider, limited: !!result.limited });
+  return NextResponse.json({
+    ok: true,
+    answer: result.answer,
+    language: result.language,
+    provider: result.provider,
+    limited: !!result.limited,
+    // Something it understood it should add: shown with Confirm and Cancel, saved only on Confirm.
+    pending: result.pending ? { runId: result.runId, ...result.pending } : null,
+  });
 }

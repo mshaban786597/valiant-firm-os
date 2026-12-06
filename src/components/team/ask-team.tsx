@@ -3,15 +3,27 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Mic, Square, Volume2 } from "lucide-react";
 import { errorMessageFromResponse } from "@/lib/api-error";
+import { yesOrNo } from "@/lib/team/actions";
 
 type Lang = "ur" | "en";
 type AnswerLanguage = "english" | "roman_urdu" | "urdu_script";
+
+interface Pending {
+  runId: string;
+  title: string;
+  lines: string[];
+  warning: string | null;
+}
 
 interface Exchange {
   question: string;
   answer: string;
   language: AnswerLanguage;
   provider: "anthropic" | "rules";
+  /** Something the Assistant understood it should add, waiting for a yes or a no. */
+  pending: Pending | null;
+  /** What happened to it once the owner answered. */
+  outcome: { text: string; ok: boolean } | null;
 }
 
 /** The part of the browser's speech recognition this box uses. Chrome and Edge have it; Firefox does not. */
@@ -48,14 +60,41 @@ function onVoices(changed: () => void): () => void {
     voiceList = window.speechSynthesis.getVoices();
     changed();
   };
+  window.addEventListener("voiceschanged", load);
   window.speechSynthesis.addEventListener("voiceschanged", load);
-  return () => window.speechSynthesis.removeEventListener("voiceschanged", load);
+  return () => {
+    window.removeEventListener("voiceschanged", load);
+    window.speechSynthesis.removeEventListener("voiceschanged", load);
+  };
+}
+
+// Whether the server can read an answer aloud, for a device with no voice of its own. Asked once per page load.
+let serverVoice: "ready" | "off" | null = null;
+let serverVoiceAsked = false;
+const serverVoiceListeners = new Set<() => void>();
+function onServerVoice(changed: () => void): () => void {
+  serverVoiceListeners.add(changed);
+  if (!serverVoiceAsked) {
+    serverVoiceAsked = true;
+    fetch("/api/team/speak", { credentials: "include" })
+      .then((res) => (res.ok ? (res.json() as Promise<{ status?: string }>) : null))
+      .then((json) => {
+        serverVoice = json?.status === "ready" ? "ready" : "off";
+      })
+      .catch(() => {
+        serverVoice = "off";
+      })
+      .finally(() => serverVoiceListeners.forEach((fn) => fn()));
+  }
+  return () => {
+    serverVoiceListeners.delete(changed);
+  };
 }
 
 const EXAMPLES = ["Aaj mujhe kya karna hai?", "Kya kya rehta hai?", "What is waiting for my approval?", "Which client needs attention?"];
 
 const MIC_ERRORS: Record<string, string> = {
-  "not-allowed": "The browser is not allowed to use the microphone. Allow it in the address bar, then press the microphone again.",
+  "not-allowed": "The microphone is not allowed. Allow it for this app (the lock icon beside the address, or the app's permissions on a phone), then press the microphone again.",
   "service-not-allowed": "This browser does not let pages listen. Type the question, or open the tool in Chrome.",
   "no-speech": "Nothing was heard. Press the microphone and speak again.",
   "audio-capture": "No microphone was found on this device.",
@@ -63,12 +102,20 @@ const MIC_ERRORS: Record<string, string> = {
   "language-not-supported": "This browser cannot listen in that language. Try the other one, or type the question.",
 };
 
+/** The few words said aloud after a yes or a no, in the language of the conversation. */
+const SAID: Record<"saved" | "cancelled" | "failed", Record<"english" | "urdu_script", string>> = {
+  saved: { english: "Done. It is saved.", urdu_script: "ہو گیا۔ محفوظ کر دیا ہے۔" },
+  cancelled: { english: "Cancelled. Nothing was saved.", urdu_script: "منسوخ کر دیا۔ کچھ محفوظ نہیں ہوا۔" },
+  failed: { english: "That could not be saved.", urdu_script: "یہ محفوظ نہیں ہو سکا۔" },
+};
+
 /**
- * Ask the Assistant: type, or press the microphone and speak in Urdu or
- * English. A spoken question is answered aloud when the device has a voice
- * for the answer's language.
+ * Talk to the Assistant: type, or press the microphone and speak in Urdu or
+ * English. A spoken question is answered aloud, with the device's own voice
+ * or, when it has none for the language, the server's. When the owner tells
+ * it to add something, it shows what it understood and saves only on a yes.
  */
-export function AskTeam() {
+export function AskTeam({ compact = false }: { compact?: boolean }) {
   const [lang, setLang] = useState<Lang>("ur");
   const [question, setQuestion] = useState("");
   const [listening, setListening] = useState(false);
@@ -77,75 +124,147 @@ export function AskTeam() {
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
   const canListen = useSyncExternalStore(never, () => recognitionClass() !== null, () => true);
   const voices = useSyncExternalStore(onVoices, voicesNow, () => NO_VOICES);
+  const serverVoiceReady = useSyncExternalStore(onServerVoice, () => serverVoice === "ready", () => false);
   const [speaking, setSpeaking] = useState(false);
   const recognition = useRef<Recognition | null>(null);
+  const audio = useRef<HTMLAudioElement | null>(null);
+
+  const stopSpeaking = useCallback(() => {
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    audio.current?.pause();
+    audio.current = null;
+    setSpeaking(false);
+  }, []);
 
   // Leaving the page stops the voice and the microphone.
   useEffect(
     () => () => {
       if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      audio.current?.pause();
       recognition.current?.abort();
     },
     [],
   );
 
   const voiceFor = useCallback(
-    (language: AnswerLanguage) => (language === "roman_urdu" ? null : voices.find((v) => v.lang.toLowerCase().startsWith(language === "urdu_script" ? "ur" : "en")) ?? null),
+    (language: AnswerLanguage) => (language === "roman_urdu" ? null : voices.find((v) => v.lang.toLowerCase().replace("_", "-").startsWith(language === "urdu_script" ? "ur" : "en")) ?? null),
     [voices],
   );
-  const hasUrduVoice = voiceFor("urdu_script") !== null;
+  /** Roman Urdu cannot be read by any voice; the rest can, by the device or by the server. */
+  const canSpeak = useCallback((language: AnswerLanguage) => language !== "roman_urdu" && (voiceFor(language) !== null || serverVoiceReady), [voiceFor, serverVoiceReady]);
 
   const speak = useCallback(
-    (text: string, language: AnswerLanguage) => {
+    async (text: string, language: AnswerLanguage) => {
+      stopSpeaking();
+      if (language === "roman_urdu") return;
       const voice = voiceFor(language);
-      if (!voice || !("speechSynthesis" in window)) return;
-      window.speechSynthesis.cancel();
-      const say = new SpeechSynthesisUtterance(text);
-      say.voice = voice;
-      say.lang = voice.lang;
-      say.onend = () => setSpeaking(false);
-      say.onerror = () => setSpeaking(false);
+      if (voice && "speechSynthesis" in window) {
+        const say = new SpeechSynthesisUtterance(text);
+        say.voice = voice;
+        say.lang = voice.lang.replace("_", "-");
+        say.onend = () => setSpeaking(false);
+        say.onerror = () => setSpeaking(false);
+        setSpeaking(true);
+        window.speechSynthesis.speak(say);
+        return;
+      }
+      if (!serverVoiceReady) return;
       setSpeaking(true);
-      window.speechSynthesis.speak(say);
+      try {
+        const res = await fetch("/api/team/speak", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, language }),
+        });
+        if (!res.ok) return setSpeaking(false);
+        const data = (await res.json()) as { audio: string; mime: string };
+        const player = new Audio(`data:${data.mime};base64,${data.audio}`);
+        audio.current = player;
+        player.onended = () => setSpeaking(false);
+        player.onerror = () => setSpeaking(false);
+        await player.play();
+      } catch {
+        setSpeaking(false);
+      }
     },
-    [voiceFor],
+    [voiceFor, serverVoiceReady, stopSpeaking],
+  );
+
+  /** The owner's yes or no to what the Assistant understood it should add. */
+  const decide = useCallback(
+    async (pending: Pending, decision: "confirm" | "cancel", aloud: AnswerLanguage | null) => {
+      setBusy(true);
+      setError(null);
+      let outcome: { text: string; ok: boolean };
+      try {
+        const res = await fetch("/api/team/act", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ runId: pending.runId, decision }),
+        });
+        outcome = res.ok ? { text: ((await res.json()) as { message: string }).message, ok: true } : { text: await errorMessageFromResponse(res), ok: false };
+      } catch {
+        outcome = { text: "That could not be sent. Check the connection and try again.", ok: false };
+      }
+      setExchanges((list) => list.map((x) => (x.pending?.runId === pending.runId ? { ...x, pending: outcome.ok ? null : x.pending, outcome } : x)));
+      setQuestion("");
+      setBusy(false);
+      if (aloud && aloud !== "roman_urdu") void speak(SAID[!outcome.ok ? "failed" : decision === "confirm" ? "saved" : "cancelled"][aloud], aloud);
+    },
+    [speak],
   );
 
   const ask = useCallback(
     async (text: string, via: "text" | "voice") => {
       const q = text.trim();
       if (q.length < 2 || busy) return;
+      // Spoken Urdu is answered in Urdu script when something can read it aloud; otherwise in Roman Urdu on screen.
+      const style = via === "text" ? "match" : lang === "en" ? "english" : canSpeak("urdu_script") ? "urdu_script" : "roman_urdu";
+
+      // A plain yes or no answers the proposal on screen instead of being a new question.
+      const waiting = exchanges[0]?.pending;
+      const reply = waiting ? yesOrNo(q) : null;
+      if (waiting && reply) return decide(waiting, reply === "yes" ? "confirm" : "cancel", via === "voice" ? (lang === "en" ? "english" : style === "urdu_script" ? "urdu_script" : null) : null);
+
       setBusy(true);
       setError(null);
-      // Spoken Urdu is answered in Urdu script only when this device can read it aloud; otherwise in Roman Urdu on screen.
-      const style = via === "text" ? "match" : lang === "en" ? "english" : hasUrduVoice ? "urdu_script" : "roman_urdu";
       try {
         const res = await fetch("/api/team/ask", {
           method: "POST",
           credentials: "include",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: q, via, style }),
+          body: JSON.stringify({
+            question: q,
+            via,
+            style,
+            // The last few turns, oldest first, so "and the others?" is understood.
+            history: exchanges
+              .slice(0, 3)
+              .reverse()
+              .map((x) => ({ question: x.question, answer: x.answer })),
+          }),
         });
         if (!res.ok) return setError(await errorMessageFromResponse(res));
-        const data = (await res.json()) as { answer: string; language: AnswerLanguage; provider: "anthropic" | "rules" };
-        setExchanges((list) => [{ question: q, answer: data.answer, language: data.language, provider: data.provider }, ...list].slice(0, 5));
+        const data = (await res.json()) as { answer: string; language: AnswerLanguage; provider: "anthropic" | "rules"; pending: Pending | null };
+        setExchanges((list) => [{ question: q, answer: data.answer, language: data.language, provider: data.provider, pending: data.pending, outcome: null }, ...list].slice(0, 6));
         setQuestion("");
-        if (via === "voice") speak(data.answer, data.language);
+        if (via === "voice") void speak(data.answer, data.language);
       } catch {
         setError("The question could not be sent. Check the connection and try again.");
       } finally {
         setBusy(false);
       }
     },
-    [busy, lang, hasUrduVoice, speak],
+    [busy, lang, canSpeak, exchanges, decide, speak],
   );
 
   const listen = () => {
     const Cls = recognitionClass();
     if (!Cls) return;
     if (listening) return recognition.current?.stop();
-    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-    setSpeaking(false);
+    stopSpeaking();
     setError(null);
     const r = new Cls();
     r.lang = lang === "ur" ? "ur-PK" : "en-US";
@@ -178,9 +297,9 @@ export function AskTeam() {
   };
 
   return (
-    <div className="rounded-xl border border-card-border bg-card p-4 shadow-card">
+    <div className={compact ? "p-3" : "rounded-xl border border-card-border bg-card p-4 shadow-card"}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">Ask the Assistant</h2>
+        <h2 className="text-sm font-semibold">{compact ? "Talk to the Assistant" : "Ask the Assistant"}</h2>
         <div className="flex items-center gap-1 text-xs" role="group" aria-label="Language for the microphone">
           <span className="mr-1 text-muted">Speak in</span>
           {(["ur", "en"] as const).map((l) => (
@@ -210,7 +329,7 @@ export function AskTeam() {
           disabled={!canListen || busy}
           aria-label={listening ? "Stop listening" : "Ask by voice"}
           title={canListen ? (listening ? "Stop listening" : "Ask by voice") : "This browser cannot listen"}
-          className={`flex w-11 shrink-0 items-center justify-center rounded-lg border disabled:opacity-40 ${
+          className={`flex shrink-0 items-center justify-center rounded-lg border disabled:opacity-40 ${compact ? "w-12" : "w-11"} ${
             listening ? "animate-pulse border-valiant bg-valiant text-white" : "border-card-border hover:border-valiant/40"
           }`}
         >
@@ -231,7 +350,7 @@ export function AskTeam() {
       </form>
 
       <div className="mt-2 flex flex-wrap gap-1.5">
-        {EXAMPLES.map((ex) => (
+        {(compact ? EXAMPLES.slice(0, 2) : EXAMPLES).map((ex) => (
           <button key={ex} type="button" disabled={busy} onClick={() => void ask(ex, "text")} className="rounded-full border border-card-border px-2.5 py-1 text-xs text-muted hover:border-valiant/40 hover:text-foreground disabled:opacity-50">
             {ex}
           </button>
@@ -239,8 +358,11 @@ export function AskTeam() {
       </div>
 
       {!canListen ? <p className="mt-2 text-xs text-muted">This browser cannot listen, so the microphone is off. Type the question, or open the tool in Chrome.</p> : null}
-      {canListen && lang === "ur" && !hasUrduVoice ? (
-        <p className="mt-2 text-xs text-muted">This device has no Urdu voice, so a spoken Urdu question is answered on screen in Roman Urdu instead of aloud.</p>
+      {canListen && lang === "ur" && !canSpeak("urdu_script") ? (
+        <p className="mt-2 text-xs text-muted">
+          Nothing here can read Urdu aloud yet, so a spoken Urdu question is answered on screen in Roman Urdu. To hear it: install an Urdu voice on this device (on
+          Android: Settings, then Text-to-speech output, then install voice data for Urdu), or have Google Text-to-Speech switched on for the tool.
+        </p>
       ) : null}
       {error ? <p className="mt-2 text-xs text-valiant dark:text-red-300">{error}</p> : null}
 
@@ -254,19 +376,37 @@ export function AskTeam() {
               <p dir="auto" className="mt-1 whitespace-pre-line text-sm">
                 {x.answer}
               </p>
+
+              {x.pending ? (
+                <div className="mt-2 rounded-lg border border-valiant/40 bg-valiant-soft p-2.5">
+                  <p className="text-sm font-semibold">{x.pending.title}</p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm">
+                    {x.pending.lines.map((line, k) => (
+                      <li key={k}>{line}</li>
+                    ))}
+                  </ul>
+                  {x.pending.warning ? <p className="mt-1 text-xs">{x.pending.warning}</p> : null}
+                  {i === 0 ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <button type="button" disabled={busy} onClick={() => void decide(x.pending!, "confirm", null)} className="rounded-lg bg-valiant px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">
+                        Confirm
+                      </button>
+                      <button type="button" disabled={busy} onClick={() => void decide(x.pending!, "cancel", null)} className="rounded-lg border border-card-border bg-card px-3 py-1.5 text-xs font-semibold disabled:opacity-50">
+                        Cancel
+                      </button>
+                      <span className="text-xs text-muted">Nothing is saved until you confirm. You can also say &quot;haan&quot; or &quot;nahi&quot;.</span>
+                    </div>
+                  ) : (
+                    <p className="mt-1 text-xs text-muted">Not confirmed. Say it again if you still want it saved.</p>
+                  )}
+                </div>
+              ) : null}
+              {x.outcome ? <p className={`mt-2 text-sm font-medium ${x.outcome.ok ? "" : "text-valiant dark:text-red-300"}`}>{x.outcome.text}</p> : null}
+
               <div className="mt-1 flex items-center gap-3 text-xs text-muted">
                 <span>{x.provider === "anthropic" ? "Answered by Claude from the tool's data just now." : "Claude was not available: these are the main counts only."}</span>
-                {i === 0 && voiceFor(x.language) ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (speaking) {
-                        window.speechSynthesis.cancel();
-                        setSpeaking(false);
-                      } else speak(x.answer, x.language);
-                    }}
-                    className="inline-flex items-center gap-1 font-semibold hover:text-foreground"
-                  >
+                {i === 0 && canSpeak(x.language) ? (
+                  <button type="button" onClick={() => (speaking ? stopSpeaking() : void speak(x.answer, x.language))} className="inline-flex items-center gap-1 font-semibold hover:text-foreground">
                     {speaking ? <Square size={12} /> : <Volume2 size={14} />}
                     {speaking ? "Stop" : "Read aloud"}
                   </button>
@@ -275,9 +415,10 @@ export function AskTeam() {
             </div>
           ))}
         </div>
-      ) : (
+      ) : compact ? null : (
         <p className="mt-3 text-xs text-muted">
-          It answers from what the tool holds right now and only reads: approving, sending and changing things stay on their own pages.
+          It answers from what the tool holds right now. Tell it a client paid, or to add a task or a lead, and it shows what it understood and saves only when you
+          confirm. Approving, sending and everything else stay on their own pages.
         </p>
       )}
     </div>

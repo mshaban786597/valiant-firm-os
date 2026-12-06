@@ -37,6 +37,10 @@ never run `npm run pilots` or `npm run db:seed:demo` against it, and no sample d
     `task-check.ts` closes a task that came from a website check once the check passes
     and reopens one marked done whose check still fails (rules only). The owner's options
     on the AI Team page go through `/api/team/task` and `/api/team/content-option`.
+    The Assistant can add a payment, a task or a lead when told to: `actions.ts` (what Claude
+    fills in, payment rules) + `act.ts` (proposal, then save on the owner's yes via
+    `/api/team/act`). It never saves without that confirmation, and only in the app, not Telegram.
+    `voice.ts` reads answers aloud through Google Text-to-Speech when the device has no voice.
   - `telegram/*` — the alerts bot answering questions: `POST /api/telegram/webhook`
     (secret-gated, only the alerts chat is answered), voice notes via Google Speech-to-Text.
   - `audit.ts`, `telemetry.ts`, `api-logger.ts` — audit + observability.
