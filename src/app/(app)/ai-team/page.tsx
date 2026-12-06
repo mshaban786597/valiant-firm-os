@@ -4,7 +4,9 @@ import { PageShell } from "@/components/layout/page-shell";
 import { KpiCard } from "@/components/dashboard/kpi-card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { AskTeam } from "@/components/team/ask-team";
 import { RunAgentButton } from "@/components/team/run-agent-button";
+import { TelegramQuestions } from "@/components/team/telegram-questions";
 import { prisma } from "@/lib/prisma";
 import { requireSessionOrg } from "@/lib/session-org";
 import type { Brief } from "@/lib/team/brief";
@@ -32,13 +34,15 @@ export default async function AiTeamPage() {
   const { organizationId } = await requireSessionOrg();
   const since = thirtyDaysAgo();
 
-  const [recent, monthly, clients] = await Promise.all([
+  // The Assistant's questions are counted in the totals but kept out of the work list, which they would bury.
+  const [recent, lastQuestion, monthly, clients] = await Promise.all([
     prisma.agentRun.findMany({
-      where: { organizationId },
+      where: { organizationId, agent: { not: "assistant" } },
       orderBy: { createdAt: "desc" },
       take: 400,
       include: { client: { select: { businessName: true } } },
     }),
+    prisma.agentRun.findFirst({ where: { organizationId, agent: "assistant" }, orderBy: { createdAt: "desc" } }),
     prisma.agentRun.groupBy({ by: ["agent"], where: { organizationId, createdAt: { gte: since } }, _count: true, _sum: { costEstimate: true, tasksCreated: true } }),
     prisma.client.findMany({
       where: { organizationId, isDemo: false, status: { in: [ClientStatus.Active, ClientStatus.AtRisk] } },
@@ -62,15 +66,22 @@ export default async function AiTeamPage() {
   return (
     <PageShell title="AI Team" actions={<RunAgentButton label="Send the brief now" busyLabel="Writing the brief…" body={{ agent: "daily_brief" }} primary />}>
       <div className="rounded-xl border border-card-border bg-card p-4 text-sm text-muted">
-        Five agents work on a schedule. They read what the tool has stored, write analysis, drafts, tasks and alerts
-        inside the tool, and tell you on the alert channels.{" "}
+        Five agents work on a schedule, and the Assistant answers when you ask. They read what the tool has stored, write
+        analysis, drafts, tasks and alerts inside the tool, and tell you on the alert channels.{" "}
         <span className="font-semibold text-foreground">Nothing they write goes to a client, a prospect or a website on its own:</span>{" "}
         that waits for you in <Link href="/approvals" className="underline">Review &amp; Approvals</Link>. Every analysis is
         shown with the numbers it was given, so you can check it.
       </div>
 
+      <div className="grid gap-4 xl:grid-cols-3">
+        <div className="xl:col-span-2">
+          <AskTeam />
+        </div>
+        <TelegramQuestions />
+      </div>
+
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <KpiCard label="Pieces of work (30 days)" value={String(totalRuns)} hint="All five agents" />
+        <KpiCard label="Pieces of work (30 days)" value={String(totalRuns)} hint="The whole team, questions included" />
         <KpiCard label="Tasks added (30 days)" value={String(totalTasks)} hint="By the SEO Analyst" />
         <KpiCard label="Claude cost (30 days)" value={money(totalCost)} hint="From real token counts" />
         <KpiCard label="Failed (30 days)" value={String(failed.length)} hint={failed.length ? "See Recent work below" : "Nothing failed"} />
@@ -80,14 +91,14 @@ export default async function AiTeamPage() {
         <h2 className="section-title">The team</h2>
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {TEAM.map((a) => {
-            const last = recent.find((r) => r.agent === a.id);
+            const last = a.id === "assistant" ? lastQuestion : recent.find((r) => r.agent === a.id);
             const s = stat(a.id);
             return (
               <div key={a.id} className="rounded-xl border border-card-border bg-card p-4 shadow-card">
                 <div className="flex items-start justify-between gap-2">
                   <h3 className="text-sm font-semibold">{a.name}</h3>
                   <StatusBadge
-                    label={!last ? "Not worked yet" : last.status === "failed" ? "Last run failed" : "Working"}
+                    label={!last ? (a.id === "assistant" ? "Not asked yet" : "Not worked yet") : last.status === "failed" ? "Last run failed" : "Working"}
                     variant={!last ? "neutral" : last.status === "failed" ? "danger" : "success"}
                   />
                 </div>
@@ -113,8 +124,8 @@ export default async function AiTeamPage() {
                 <div className="mt-3 border-t border-card-border pt-2 text-xs text-muted">
                   {last ? (
                     <>
-                      <span className="font-semibold text-foreground">Last: </span>
-                      {last.headline} <span className="whitespace-nowrap">({when(last.createdAt)})</span>
+                      <span className="font-semibold text-foreground">{a.id === "assistant" ? "Last question: " : "Last: "}</span>
+                      <span dir="auto">{last.headline}</span> <span className="whitespace-nowrap">({when(last.createdAt)})</span>
                       <div className="mt-1">
                         {s?._count ?? 0} in 30 days · {money(Number(s?._sum.costEstimate ?? 0))}
                       </div>

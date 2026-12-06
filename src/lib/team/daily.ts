@@ -12,12 +12,8 @@ import { reviewWork, type WorkReview } from "@/lib/team/work-review";
 
 const DAY = 86_400_000;
 
-/**
- * The Team Lead's morning look at the open work. Rules only, no model: the
- * thresholds are in work-review.ts. The result is stored and handed to the
- * Account Manager for the brief.
- */
-export async function runTeamLead(organizationId: string, now: Date = new Date()): Promise<WorkReview> {
+/** The open work as the Team Lead's rules see it right now. Reads only; nothing is stored. */
+export async function reviewOpenWork(organizationId: string, now: Date = new Date()): Promise<WorkReview> {
   const [tasks, approvals, drafts, unscoredLeads] = await Promise.all([
     prisma.task.findMany({
       where: { organizationId, isDemo: false, status: { not: TaskStatus.Completed } },
@@ -32,13 +28,22 @@ export async function runTeamLead(organizationId: string, now: Date = new Date()
     }),
     prisma.lead.count({ where: { organizationId, isDemo: false, leadScore: null } }),
   ]);
-  const review = reviewWork({
+  return reviewWork({
     now,
     tasks: tasks.map((t) => ({ title: t.title, client: t.client.businessName, status: t.status, dueDate: t.dueDate, createdAt: t.createdAt, updatedAt: t.updatedAt })),
     approvals,
     reportDrafts: drafts.map((r) => ({ client: r.client.businessName, month: r.month, createdAt: r.createdAt })),
     unscoredLeads,
   });
+}
+
+/**
+ * The Team Lead's morning look at the open work. Rules only, no model: the
+ * thresholds are in work-review.ts. The result is stored and handed to the
+ * Account Manager for the brief.
+ */
+export async function runTeamLead(organizationId: string, now: Date = new Date()): Promise<WorkReview> {
+  const review = await reviewOpenWork(organizationId, now);
   await saveAgentRun({
     organizationId,
     agent: "team_lead",

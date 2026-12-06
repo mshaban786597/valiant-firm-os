@@ -60,8 +60,8 @@ const facts: SeoFacts = {
 };
 
 describe("the team", () => {
-  it("has five agents, each saying when it works, how it decides and what still needs a person", () => {
-    expect(TEAM.map((a) => a.id)).toEqual(["seo_analyst", "team_lead", "account_manager", "report_writer", "sales_agent"]);
+  it("has five scheduled agents and the Assistant, each saying when it works, how it decides and what still needs a person", () => {
+    expect(TEAM.map((a) => a.id)).toEqual(["seo_analyst", "team_lead", "account_manager", "report_writer", "sales_agent", "assistant"]);
     for (const a of TEAM) {
       expect(a.schedule.length).toBeGreaterThan(10);
       expect(a.how.length).toBeGreaterThan(10);

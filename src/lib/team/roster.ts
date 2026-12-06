@@ -8,7 +8,7 @@
  * that always waits for a person in Review & Approvals.
  */
 
-export type AgentId = "seo_analyst" | "team_lead" | "account_manager" | "report_writer" | "sales_agent";
+export type AgentId = "seo_analyst" | "team_lead" | "account_manager" | "report_writer" | "sales_agent" | "assistant";
 
 export interface TeamAgent {
   id: AgentId;
@@ -77,6 +77,16 @@ export const TEAM: TeamAgent[] = [
     schedule: "Daily at 13:30 UTC; each saved search at most once a week",
     how: "A search and fixed rules find the businesses and write the draft from a template. Claude scores each lead.",
     needsYou: "Approve every email. Sending is switched off until you turn it on.",
+  },
+  {
+    id: "assistant",
+    name: "Assistant",
+    role: "Answers your questions about what is in the tool, typed or spoken, in English or Urdu: what to do today, what is left, how a client is doing.",
+    reads: "The same facts as the daily brief, plus every client's numbers, open tasks, approvals, report drafts, site issues, leads and the other agents' latest work",
+    produces: "An answer on this page (read aloud when you used the microphone) or a reply in Telegram",
+    schedule: "Whenever you ask, up to 100 questions a day",
+    how: "Claude answers from the tool's data as it is at that moment. Without Claude it can only give the main counts.",
+    needsYou: "It only reads. Approving, sending and changing things stay on their own pages.",
   },
 ];
 

@@ -28,6 +28,11 @@ never run `npm run pilots` or `npm run db:seed:demo` against it, and no sample d
   - `reports/*` — incident reports and the monthly report draft (`monthly-draft.ts`).
   - `notifications/*` — alerts by email and Telegram. Keep sending code out of modules
     that pages import.
+  - `team/*` — the AI team (`roster.ts` lists the agents; `tick.ts` is its share of the
+    scheduler; `ask.ts` + `assistant.ts` answer the owner's questions, read-only). Every
+    piece of work is an `AgentRun` row. Nothing an agent writes leaves the tool on its own.
+  - `telegram/*` — the alerts bot answering questions: `POST /api/telegram/webhook`
+    (secret-gated, only the alerts chat is answered), voice notes via Google Speech-to-Text.
   - `audit.ts`, `telemetry.ts`, `api-logger.ts` — audit + observability.
 - `src/lib/schemas/*` — Zod input/output schemas. `src/components/ui/*` — shared UI.
 - `prisma/schema.prisma` — 68 models. `prisma/seed.ts` (system-only, production-safe),
