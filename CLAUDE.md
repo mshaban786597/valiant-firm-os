@@ -45,6 +45,11 @@ never run `npm run pilots` or `npm run db:seed:demo` against it, and no sample d
   `prisma/seed-demo.ts` (dev sample data). `tests/*` — vitest. `e2e/*` — Playwright.
   `scripts/*` — data + auth ops.
 
+## Installable app
+The tool is a PWA: `src/app/manifest.ts`, icons in `public/app/`, `public/sw.js` (offline
+notice only, caches nothing from the tool), `components/shell/install-app.tsx` (install
+banner + Settings card). Do not add caching of pages or API responses to the service worker.
+
 ## Non-negotiable conventions
 - **Multi-tenant:** every operational row has `organizationId`; every query filters
   by it. Reads → `requireApiOrg`; writes → `requirePermission("<action>")` (403 +

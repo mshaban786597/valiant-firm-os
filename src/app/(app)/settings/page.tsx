@@ -1,5 +1,6 @@
 import { PageShell } from "@/components/layout/page-shell";
 import { SettingsWorkspace } from "@/components/settings/settings-workspace";
+import { InstallCard } from "@/components/shell/install-app";
 import { prisma } from "@/lib/prisma";
 import { requireSessionOrg } from "@/lib/session-org";
 
@@ -48,6 +49,8 @@ export default async function SettingsPage() {
         role={role}
         accentHex={accentHex}
       />
+
+      <InstallCard />
 
       <div className="rounded-xl border border-card-border bg-card p-4">
         <div className="text-xs font-semibold uppercase tracking-[0.14em] text-muted">
