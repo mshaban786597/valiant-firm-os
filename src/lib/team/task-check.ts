@@ -12,6 +12,8 @@ import { dayKey, saveAgentRun } from "@/lib/team/runs";
  * rules, no model.
  *
  *  - The check passes and has stayed passed: the task is closed for you.
+ *  - The issue recovered and then came back as a new issue with its own
+ *    task: the old task is closed, so one problem is not listed twice.
  *  - You marked the task done but the check still fails: the task is opened
  *    again and you are told why.
  *
@@ -34,6 +36,8 @@ export interface LinkedIssue {
   /** Latest result of the check behind the issue: ok, fail, unknown or null. */
   checkStatus: string | null;
   lastCheckAt: Date | null;
+  /** True when the same check has a newer open issue that a different task tracks. */
+  cameBack?: boolean;
 }
 
 export type TaskVerdict =
@@ -58,7 +62,8 @@ export function taskVerdict(task: { status: string; updatedAt: Date }, issues: L
     return open.some((i) => !i.lastCheckAt || i.lastCheckAt.getTime() < task.updatedAt.getTime()) ? "check_now" : "wait";
   }
   if (open.length > 0) return "wait";
-  const settled = issues.every((i) => i.checkStatus === "ok" && !!i.resolvedAt && now.getTime() - i.resolvedAt.getTime() >= CLOSE_AFTER_HOURS * HOUR);
+  // Done: recovered and stayed recovered, or recovered and since replaced by a newer issue with its own task.
+  const settled = issues.every((i) => !!i.resolvedAt && (i.cameBack || (i.checkStatus === "ok" && now.getTime() - i.resolvedAt.getTime() >= CLOSE_AFTER_HOURS * HOUR)));
   return settled ? "close" : "wait";
 }
 
@@ -79,12 +84,13 @@ async function linkedIssues(organizationId: string, taskIds: string[]) {
   });
 }
 
-const asLinked = (i: Awaited<ReturnType<typeof linkedIssues>>[number]): LinkedIssue => ({
+const asLinked = (i: Awaited<ReturnType<typeof linkedIssues>>[number], cameBack = false): LinkedIssue => ({
   status: i.status,
   resolvedAt: i.resolvedAt,
   lastSeenAt: i.lastSeenAt,
   checkStatus: i.monitor?.lastStatus ?? null,
   lastCheckAt: i.monitor?.lastCheckAt ?? null,
+  cameBack,
 });
 
 const addNote = (description: string | null, note: string) => `${description ?? ""}\n\n${note}`.trim();
@@ -124,16 +130,31 @@ export async function runTaskChecker(organizationId: string, opts: { now?: Date;
     linkedIssues(organizationId, ids),
   ]);
 
+  // Issues open right now, by check: a recovered issue whose check has a newer open issue under another task has come back.
+  const monitorIds = Array.from(new Set(linked.map((i) => i.monitorId).filter((id): id is string => !!id)));
+  const openNow = monitorIds.length
+    ? await prisma.incident.findMany({ where: { organizationId, isDemo: false, status: { in: OPEN }, monitorId: { in: monitorIds }, taskId: { not: null } }, select: { monitorId: true, taskId: true } })
+    : [];
+
   for (const task of tasks) {
     const mine = linked.filter((i) => i.taskId === task.id);
-    const verdict = taskVerdict(task, mine.map(asLinked), now);
+    const cameBack = (i: (typeof mine)[number]) => !!i.monitorId && openNow.some((o) => o.monitorId === i.monitorId && o.taskId !== task.id);
+    const verdict = taskVerdict(task, mine.map((i) => asLinked(i, cameBack(i))), now);
     const name = `${task.title}${task.client ? ` (${task.client.businessName})` : ""}`;
 
     if (verdict === "close") {
       const since = mine.reduce<Date | null>((m, i) => (i.resolvedAt && (!m || i.resolvedAt > m) ? i.resolvedAt : m), null);
       const done = await prisma.task.updateMany({
         where: { id: task.id, status: { not: TaskStatus.Completed } },
-        data: { status: TaskStatus.Completed, description: addNote(task.description, `${CHECKER_MARK} (${dayKey(now)}): closed automatically. The check has passed since ${since ? dayKey(since) : "its last run"}.`) },
+        data: {
+          status: TaskStatus.Completed,
+          description: addNote(
+            task.description,
+            mine.some(cameBack)
+              ? `${CHECKER_MARK} (${dayKey(now)}): closed automatically. This issue recovered on ${since ? dayKey(since) : "an earlier day"}. It has come back since and is tracked in a newer task.`
+              : `${CHECKER_MARK} (${dayKey(now)}): closed automatically. The check has passed since ${since ? dayKey(since) : "its last run"}.`,
+          ),
+        },
       });
       if (done.count) {
         result.closed.push(name);
@@ -165,7 +186,7 @@ export async function runTaskChecker(organizationId: string, opts: { now?: Date;
     if (opts.announce !== false) {
       const lines = [
         ...(result.reopened.length ? ["Marked done but the check still fails, so opened again:", ...result.reopened.map((t) => `- ${t}`), ""] : []),
-        ...(result.closed.length ? ["Closed because the check passes:", ...result.closed.slice(0, 15).map((t) => `- ${t}`)] : []),
+        ...(result.closed.length ? ["Closed because the issue recovered (a returned issue has its own newer task):", ...result.closed.slice(0, 15).map((t) => `- ${t}`)] : []),
         ...(result.confirmed.length ? ["", "Confirmed done by a fresh check:", ...result.confirmed.map((t) => `- ${t}`)] : []),
       ];
       await notify({ organizationId, event: "team_report", title: `Task Checker, ${headline}`, body: lines.join("\n").trim(), severity: result.reopened.length ? "warning" : "info", path: "/delivery" }).catch(() => []);
@@ -179,7 +200,7 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 export function checkerHeadline(r: CheckerResult): string {
   const parts = [
     r.reopened.length ? `${count(r.reopened.length, "task was", "tasks were")} marked done but the check still fails` : "",
-    r.closed.length ? `closed ${count(r.closed.length, "task", "tasks")} whose checks pass` : "",
+    r.closed.length ? `closed ${count(r.closed.length, "task", "tasks")} whose issues have recovered` : "",
     r.confirmed.length ? `confirmed ${count(r.confirmed.length, "task", "tasks")} by a fresh check` : "",
   ].filter(Boolean);
   const text = parts.join("; ");
@@ -225,11 +246,11 @@ export async function settleTask(organizationId: string, taskId: string, action:
   if (open.length === 0) {
     if (mine.length > 0 || action === "done") {
       if (task.status !== TaskStatus.Completed) {
-        const note = mine.length > 0 ? `${CHECKER_MARK} (${dayKey(now)}): closed. The check behind this task passes.` : null;
+        const note = mine.length > 0 ? `${CHECKER_MARK} (${dayKey(now)}): closed. The issue behind this task has recovered.` : null;
         await prisma.task.update({ where: { id: task.id }, data: { status: TaskStatus.Completed, ...(note ? { description: addNote(task.description, note) } : {}) } });
         await writeAuditLog({ organizationId, userId, action: "task.update", entity: "Task", entityId: task.id, meta: { status: "Completed", via: "ai_team" } });
       }
-      return { outcome: "done", message: mine.length > 0 ? `Done: the check behind "${task.title}" passes, so the task is closed.` : `"${task.title}" is marked done.` };
+      return { outcome: "done", message: mine.length > 0 ? `Done: the issue behind "${task.title}" has recovered, so the task is closed.` : `"${task.title}" is marked done.` };
     }
     return { outcome: "no_check", message: "This task did not come from a website check, so there is nothing a machine can check. Mark it done when you have looked at it." };
   }

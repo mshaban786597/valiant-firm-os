@@ -739,8 +739,15 @@ describe("Task Checker: what it does with a task", () => {
     expect(taskVerdict(task("Backlog"), [issue({}), issue({})], now)).toBe("close");
     expect(taskVerdict(task("QA"), [issue({ resolvedAt: at("2026-12-07T07:30:00Z") })], now)).toBe("wait");
     expect(taskVerdict(task("QA"), [issue({}), issue({ status: "OPEN", resolvedAt: null })], now)).toBe("wait");
-    // The issue recovered, but the check has failed again since: not done.
+    // The issue recovered, but the check has failed again since and nothing newer tracks it yet: not done.
     expect(taskVerdict(task("QA"), [issue({ checkStatus: "fail" })], now)).toBe("wait");
+  });
+
+  it("closes an old task when its issue recovered and then came back under a newer task, so one problem is not listed twice", () => {
+    expect(taskVerdict(task("QA"), [issue({ checkStatus: "fail", cameBack: true })], now)).toBe("close");
+    expect(taskVerdict(task("QA"), [issue({ checkStatus: "fail", cameBack: true }), issue({ checkStatus: "fail" })], now)).toBe("wait");
+    // The newer task itself still has its open issue.
+    expect(taskVerdict(task("Backlog"), [issue({ status: "OPEN", resolvedAt: null, checkStatus: "fail", cameBack: false })], now)).toBe("wait");
   });
 
   it("opens a task again when it was marked done and the check failed after that", () => {
@@ -756,8 +763,8 @@ describe("Task Checker: what it does with a task", () => {
   });
 
   it("says what it did in one line", () => {
-    expect(checkerHeadline({ closed: ["a", "b"], reopened: [], confirmed: [] })).toBe("Closed 2 tasks whose checks pass");
-    expect(checkerHeadline({ closed: ["a"], reopened: ["b"], confirmed: ["c"] })).toBe("1 task was marked done but the check still fails; closed 1 task whose checks pass; confirmed 1 task by a fresh check");
+    expect(checkerHeadline({ closed: ["a", "b"], reopened: [], confirmed: [] })).toBe("Closed 2 tasks whose issues have recovered");
+    expect(checkerHeadline({ closed: ["a"], reopened: ["b"], confirmed: ["c"] })).toBe("1 task was marked done but the check still fails; closed 1 task whose issues have recovered; confirmed 1 task by a fresh check");
   });
 });
 
@@ -774,7 +781,10 @@ describe("Task Checker: one pass", () => {
   });
 
   it("closes the tasks whose checks pass, with a note, and tells the owner once", async () => {
-    db.incident.findMany.mockResolvedValueOnce([{ taskId: "t1" }, { taskId: "t2" }]).mockResolvedValueOnce([linked("t1"), linked("t2", { status: "OPEN", resolvedAt: null })]);
+    db.incident.findMany
+      .mockResolvedValueOnce([{ taskId: "t1" }, { taskId: "t2" }])
+      .mockResolvedValueOnce([linked("t1"), linked("t2", { status: "OPEN", resolvedAt: null, monitorId: "m2" })])
+      .mockResolvedValueOnce([{ monitorId: "m2", taskId: "t2" }]);
     db.task.findMany.mockResolvedValue([row("t1", "QA"), row("t2", "Backlog")]);
 
     const r = await runTaskChecker("org1", { now });
@@ -785,8 +795,26 @@ describe("Task Checker: one pass", () => {
     expect(update.data.status).toBe("Completed");
     expect(update.data.description).toBe(`Automated incident.\n\n${CHECKER_MARK} (2026-12-07): closed automatically. The check has passed since 2026-12-05.`);
     expect(checks.runMonitorCheck).not.toHaveBeenCalled();
-    expect(db.agentRun.create.mock.calls[0]![0].data).toMatchObject({ agent: "task_checker", provider: "rules", headline: "Closed 1 task whose checks pass" });
+    expect(db.agentRun.create.mock.calls[0]![0].data).toMatchObject({ agent: "task_checker", provider: "rules", headline: "Closed 1 task whose issues have recovered" });
     expect(notify.mock.calls[0]![0]).toMatchObject({ event: "team_report", severity: "info", path: "/delivery" });
+  });
+
+  it("closes the old task of an issue that recovered and came back, and leaves the newer task open", async () => {
+    const failing = { ...monitor, lastStatus: "fail" };
+    db.incident.findMany
+      .mockResolvedValueOnce([{ taskId: "old" }, { taskId: "new" }])
+      .mockResolvedValueOnce([linked("old", { monitor: failing }), linked("new", { status: "OPEN", resolvedAt: null, monitor: failing })])
+      .mockResolvedValueOnce([{ monitorId: "m1", taskId: "new" }]);
+    db.task.findMany.mockResolvedValue([row("old", "QA"), row("new", "Backlog")]);
+
+    const r = await runTaskChecker("org1", { now });
+
+    expect(r.closed).toEqual(["Investigate: old (Big Bend Gutters)"]);
+    expect(db.task.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.task.updateMany.mock.calls[0]![0].where.id).toBe("old");
+    expect(db.task.updateMany.mock.calls[0]![0].data.description).toContain("This issue recovered on 2026-12-05. It has come back since and is tracked in a newer task.");
+    // The lookup for returned issues is scoped to the organization and to open issues that have a task.
+    expect(db.incident.findMany.mock.calls[2]![0].where).toMatchObject({ organizationId: "org1", monitorId: { in: ["m1"] }, taskId: { not: null } });
   });
 
   it("opens a task again, and warns, when it was marked done but its check failed afterwards", async () => {
