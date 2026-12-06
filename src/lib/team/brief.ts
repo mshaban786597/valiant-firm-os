@@ -33,6 +33,8 @@ export interface BriefFacts {
   visits: { client: string; last7Days: number; previous7Days: number }[];
   /** What the SEO Analyst concluded in the last 24 hours. */
   seoAnalyst: { client: string; headline: string; tasksAdded: number }[];
+  /** What the Site Technician, Client Health and the Content Planner did in the last 24 hours. */
+  otherAgents: { agent: string; client: string | null; did: string }[];
   /** Automations that ran in the last 24 hours. */
   automations: { name: string; runs: number; failed: number }[];
 }
@@ -56,6 +58,7 @@ How to work:
 - These are small sites: a change of a few clicks or visits between two weeks is noise. Only mention a traffic change when it is large for that client, and give both numbers.
 - A decision is something only the owner can do (approve or reject, read a report draft, reassign late work). Say what it is and where, in one line each. Each waiting thing appears once: do not give a count and then list the same items again. If nothing is waiting, the list is empty.
 - "stuck" holds examples only; "stuckCounts" holds the real totals. Never present the examples as the full list.
+- "otherAgents" is what the rest of the team did since yesterday. Notes on website issues are one line with their count, not a list. Mention a client Client Health found at risk, and a content brief that is waiting for a yes or no.
 - Plain sentences. No greetings, no sign-off, no advice the facts do not support.`;
 
 export const ACCOUNT_MANAGER_OUTPUT_RULES = `Return one JSON object with exactly these keys:
@@ -105,6 +108,9 @@ export function ruleBrief(f: BriefFacts): Brief {
     lines.push(`${v.client}: ${v.last7Days} website sessions in the last 7 days against ${v.previous7Days} the week before.`);
   }
   for (const a of f.seoAnalyst.slice(0, 2)) lines.push(`SEO Analyst, ${a.headline}`);
+  const technician = f.otherAgents.filter((a) => a.agent === "Site Technician").length;
+  if (technician) lines.push(`Site Technician: ${plural(technician, "website issue now has", "website issues now have")} a fix note in Delivery.`);
+  for (const a of f.otherAgents.filter((a) => a.agent !== "Site Technician").slice(0, 2)) lines.push(`${a.agent}, ${a.did}`);
   if (f.leads.addedInLast24Hours) lines.push(`${plural(f.leads.addedInLast24Hours, "new lead", "new leads")} since yesterday (${f.leads.total} in all).`);
   const failed = f.automations.filter((a) => a.failed > 0);
   if (failed.length) lines.push(`Automation failed: ${failed.map((a) => a.name).join("; ")}.`);

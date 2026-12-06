@@ -7,6 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { dailyTotals } from "@/lib/seo/query-window";
 import { sumWindow, windowRange } from "@/lib/seo/windows";
 import { ACCOUNT_MANAGER_SYSTEM, briefMessage, briefPrompt, briefSchema, ruleBrief, stuckCountsForBrief, stuckForBrief, tidyBrief, type Brief, type BriefFacts } from "@/lib/team/brief";
+import { teamAgent } from "@/lib/team/roster";
 import { dayKey, saveAgentRun } from "@/lib/team/runs";
 import { reviewWork, type WorkReview } from "@/lib/team/work-review";
 
@@ -55,6 +56,20 @@ export async function runTeamLead(organizationId: string, now: Date = new Date()
   return review;
 }
 
+/**
+ * Which of the other agents' runs belong in the brief: every note on a
+ * website issue, a client that is not fine, and a content brief that was
+ * actually written. A client found fine and a week with nothing to write are
+ * left out.
+ */
+export function worthBriefing(agent: string, output: unknown): boolean {
+  const out = (output ?? {}) as { level?: string; approvalId?: string | null };
+  if (agent === "site_technician") return true;
+  if (agent === "client_health") return out.level === "watch" || out.level === "risk";
+  if (agent === "content_planner") return !!out.approvalId;
+  return false;
+}
+
 /** Everything the Account Manager is told this morning, read from what the tool already holds. */
 export async function gatherBriefFacts(organizationId: string, review: WorkReview, now: Date = new Date()): Promise<BriefFacts> {
   const since = new Date(now.getTime() - DAY);
@@ -71,10 +86,10 @@ export async function gatherBriefFacts(organizationId: string, review: WorkRevie
     prisma.lead.count({ where: { organizationId, isDemo: false, leadScore: null } }),
     prisma.client.findMany({ where: { organizationId, isDemo: false }, select: { id: true, businessName: true }, orderBy: { businessName: "asc" } }),
     prisma.agentRun.findMany({
-      where: { organizationId, agent: "seo_analyst", status: "ok", createdAt: { gte: since } },
-      select: { headline: true, tasksCreated: true, client: { select: { businessName: true } } },
+      where: { organizationId, agent: { in: ["seo_analyst", "site_technician", "client_health", "content_planner"] }, status: "ok", createdAt: { gte: since } },
+      select: { agent: true, headline: true, tasksCreated: true, output: true, client: { select: { businessName: true } } },
       orderBy: { createdAt: "desc" },
-      take: 10,
+      take: 80,
     }),
     prisma.automationLog.groupBy({ by: ["name", "status"], where: { organizationId, lastRun: { gte: since } }, _count: true }),
   ]);
@@ -137,7 +152,14 @@ export async function gatherBriefFacts(organizationId: string, review: WorkRevie
     leads: { total: leadsTotal, addedInLast24Hours: leadsNew, notScored: leadsUnscored },
     searchClicks,
     visits,
-    seoAnalyst: analystRuns.map((r) => ({ client: r.client?.businessName ?? "", headline: r.headline, tasksAdded: r.tasksCreated })),
+    seoAnalyst: analystRuns
+      .filter((r) => r.agent === "seo_analyst")
+      .slice(0, 10)
+      .map((r) => ({ client: r.client?.businessName ?? "", headline: r.headline, tasksAdded: r.tasksCreated })),
+    otherAgents: analystRuns
+      .filter((r) => worthBriefing(r.agent, r.output))
+      .slice(0, 12)
+      .map((r) => ({ agent: teamAgent(r.agent)?.name ?? r.agent, client: r.client?.businessName ?? null, did: r.headline.slice(0, 220) })),
     automations: names.map((name) => ({
       name,
       runs: automation.filter((a) => a.name === name).reduce((n, a) => n + a._count, 0),

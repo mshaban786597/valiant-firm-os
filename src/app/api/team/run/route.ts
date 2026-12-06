@@ -3,7 +3,11 @@ import { z } from "zod";
 import { requirePermission } from "@/lib/api-permission";
 import { writeAuditLog } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
+import { runClientHealth } from "@/lib/team/client-health-run";
+import { LEVEL_LABEL } from "@/lib/team/client-health";
+import { runContentPlanner } from "@/lib/team/content-planner";
 import { runAccountManager, runTeamLead } from "@/lib/team/daily";
+import { nextIncidentForTechnician, runSiteTechnician } from "@/lib/team/site-technician";
 import { runSeoAnalyst } from "@/lib/team/seo-analyst";
 
 export const runtime = "nodejs";
@@ -12,6 +16,9 @@ export const maxDuration = 120;
 
 const bodySchema = z.discriminatedUnion("agent", [
   z.object({ agent: z.literal("seo_analyst"), clientId: z.string().uuid() }),
+  z.object({ agent: z.literal("client_health"), clientId: z.string().uuid() }),
+  z.object({ agent: z.literal("content_planner"), clientId: z.string().uuid() }),
+  z.object({ agent: z.literal("site_technician") }),
   z.object({ agent: z.literal("daily_brief") }),
 ]);
 
@@ -19,6 +26,9 @@ const bodySchema = z.discriminatedUnion("agent", [
  * Ask an agent to work now instead of waiting for its schedule.
  *
  *   { agent: "seo_analyst", clientId }   analyse one client; the result shows on the AI Team page
+ *   { agent: "client_health", clientId } check one client; no message is sent
+ *   { agent: "content_planner", clientId } plan one client's next content; a brief goes to Review & Approvals
+ *   { agent: "site_technician" }         write the note for the next open website issue that has none
  *   { agent: "daily_brief" }             the Team Lead's check and the brief, sent to the alert channels
  */
 export async function POST(req: Request) {
@@ -50,6 +60,50 @@ export async function POST(req: Request) {
         ? `${client.businessName}: nothing to analyse yet (${result.skipped}).`
         : `${result.headline}${result.tasksCreated ? ` ${result.tasksCreated} ${result.tasksCreated === 1 ? "task" : "tasks"} added.` : ""}`,
     });
+  }
+
+  if (parsed.data.agent === "site_technician") {
+    // By hand there is no waiting period: the owner asked, so the oldest open issue without a note is taken now.
+    const incidentId = await nextIncidentForTechnician(org.organizationId, { now: new Date(Date.now() + 86_400_000) });
+    if (!incidentId) return NextResponse.json({ ok: true, message: "Every open website issue already has a note." });
+    const result = await runSiteTechnician(org.organizationId, incidentId, { announce: false });
+    await writeAuditLog({
+      organizationId: org.organizationId,
+      userId: org.userId,
+      action: "team.run",
+      entity: "AgentRun",
+      entityId: result.runId,
+      meta: { agent: "site_technician", incidentId, provider: result.provider, taskUpdated: result.taskUpdated },
+    });
+    return NextResponse.json({ ok: true, message: `${result.headline}${result.taskUpdated ? " The note was added to its task." : ""}` });
+  }
+
+  if (parsed.data.agent === "client_health" || parsed.data.agent === "content_planner") {
+    const client = await prisma.client.findFirst({
+      where: { id: parsed.data.clientId, organizationId: org.organizationId },
+      select: { id: true, organizationId: true, businessName: true },
+    });
+    if (!client) return NextResponse.json({ error: "Not found" }, { status: 404 });
+    let runId: string | null;
+    let message: string;
+    if (parsed.data.agent === "client_health") {
+      const result = await runClientHealth(client, { announce: false });
+      runId = result.runId;
+      message = `${LEVEL_LABEL[result.level]}: ${result.headline}${result.taskCreated ? " A check-in task was added." : ""}`;
+    } else {
+      const result = await runContentPlanner(client, { announce: false });
+      runId = result.runId;
+      message = result.approvalId ? `${result.headline}. The brief is in Review & Approvals.` : `${result.headline}. ${result.skipped ?? ""}`.trim();
+    }
+    await writeAuditLog({
+      organizationId: org.organizationId,
+      userId: org.userId,
+      action: "team.run",
+      entity: "AgentRun",
+      entityId: runId,
+      meta: { agent: parsed.data.agent, clientId: client.id },
+    });
+    return NextResponse.json({ ok: true, message });
   }
 
   const review = await runTeamLead(org.organizationId);

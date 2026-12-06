@@ -19,6 +19,7 @@ import {
   type AssistantFacts,
   type ReplyStyle,
 } from "@/lib/team/assistant";
+import { LEVEL_LABEL, type HealthLevel, type HealthSignal } from "@/lib/team/client-health";
 import { gatherBriefFacts, reviewOpenWork } from "@/lib/team/daily";
 import { teamAgent } from "@/lib/team/roster";
 import { saveAgentRun } from "@/lib/team/runs";
@@ -82,6 +83,8 @@ export async function gatherAssistantFacts(organizationId: string, now: Date = n
       const visits = ga4.filter((p) => p.clientId === c.id);
       const analysis = latestBy("seo_analyst", c.id);
       const out = analysis ? (analysis.output as { actions?: { title: string }[] }) : null;
+      const checked = latestBy("client_health", c.id);
+      const health = checked ? (checked.output as { level?: HealthLevel; signals?: HealthSignal[] }) : null;
       return {
         name: c.businessName,
         status: c.status,
@@ -90,6 +93,10 @@ export async function gatherAssistantFacts(organizationId: string, now: Date = n
         websiteSessionsLast28Days: visits.length ? visits.reduce((n, p) => n + p.sessions28d, 0) : null,
         openTasks: tasksTotal.find((t) => t.clientId === c.id)?._count ?? 0,
         openSiteIssues: incidents.filter((i) => i.clientId === c.id).length,
+        health:
+          checked && health?.level
+            ? { checkedOn: day(checked.createdAt), level: LEVEL_LABEL[health.level], reasons: (health.signals ?? []).map((s) => s.evidence).slice(0, 5) }
+            : null,
         seoAnalyst: analysis ? { analysedOn: day(analysis.createdAt), headline: analysis.headline, toDo: (out?.actions ?? []).map((a) => a.title).slice(0, 4) } : null,
       };
     }),
@@ -111,7 +118,7 @@ export async function gatherAssistantFacts(organizationId: string, now: Date = n
       notScored: today.leads.notScored,
       best: leadsBest.map((l) => ({ business: l.businessName, score: l.leadScore ?? 0, status: l.status })),
     },
-    team: ["seo_analyst", "team_lead", "account_manager", "report_writer", "sales_agent"].flatMap((id) => {
+    team: ["seo_analyst", "team_lead", "account_manager", "report_writer", "sales_agent", "site_technician", "content_planner", "client_health"].flatMap((id) => {
       const last = latestBy(id);
       return last ? [{ agent: teamAgent(id)?.name ?? id, lastWorkedOn: day(last.createdAt), lastDid: last.headline.slice(0, 200) }] : [];
     }),

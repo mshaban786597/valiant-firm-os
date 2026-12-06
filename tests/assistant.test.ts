@@ -56,6 +56,7 @@ const today: BriefFacts = {
   searchClicks: [{ client: "Polar Insulation", last7Days: 30, previous7Days: 16 }],
   visits: [{ client: "Polar Insulation", last7Days: 180, previous7Days: 131 }],
   seoAnalyst: [],
+  otherAgents: [],
   automations: [],
 };
 
@@ -71,6 +72,7 @@ const facts: AssistantFacts = {
       websiteSessionsLast28Days: 640,
       openTasks: 3,
       openSiteIssues: 1,
+      health: { checkedOn: "2026-12-06", level: "Watch", reasons: ["1 website issue is open, the oldest for 19 days."] },
       seoAnalyst: { analysedOn: "2026-12-06", headline: "Clicks nearly doubled week on week.", toDo: ["Review the crawl space page"] },
     },
   ],
@@ -221,6 +223,13 @@ describe("Assistant: the facts it reads", () => {
     db.agentRun.findMany.mockResolvedValue([
       { agent: "seo_analyst", clientId: "c1", headline: "Clicks nearly doubled.", output: { actions: [{ title: "Review the crawl space page" }] }, createdAt: new Date("2026-12-06T15:00:00Z") },
       { agent: "account_manager", clientId: null, headline: "17 approvals are waiting.", output: {}, createdAt: new Date("2026-12-06T04:00:00Z") },
+      {
+        agent: "client_health",
+        clientId: "c1",
+        headline: "Polar Insulation: one website issue has been open 19 days.",
+        output: { level: "watch", signals: [{ area: "site", level: "watch", evidence: "1 website issue is open, the oldest for 19 days." }] },
+        createdAt: new Date("2026-12-06T16:00:00Z"),
+      },
     ]);
 
     const f = await gatherAssistantFacts("org-1", now);
@@ -235,6 +244,7 @@ describe("Assistant: the facts it reads", () => {
         websiteSessionsLast28Days: 640,
         openTasks: 3,
         openSiteIssues: 1,
+        health: { checkedOn: "2026-12-06", level: "Watch", reasons: ["1 website issue is open, the oldest for 19 days."] },
         seoAnalyst: { analysedOn: "2026-12-06", headline: "Clicks nearly doubled.", toDo: ["Review the crawl space page"] },
       },
     ]);
@@ -248,6 +258,7 @@ describe("Assistant: the facts it reads", () => {
     expect(f.team).toEqual([
       { agent: "SEO Analyst", lastWorkedOn: "2026-12-06", lastDid: "Clicks nearly doubled." },
       { agent: "Account Manager", lastWorkedOn: "2026-12-06", lastDid: "17 approvals are waiting." },
+      { agent: "Client Health", lastWorkedOn: "2026-12-06", lastDid: "Polar Insulation: one website issue has been open 19 days." },
     ]);
     // Every read is scoped to the organization, and the Assistant's own questions are not fed back to it.
     for (const t of [db.client, db.site, db.gscProperty, db.ga4Property, db.task, db.report, db.incident, db.lead, db.approvalRequest, db.agentRun]) {
@@ -259,7 +270,7 @@ describe("Assistant: the facts it reads", () => {
   it("says a client has no numbers rather than zero when nothing is connected", async () => {
     db.client.findMany.mockResolvedValue([{ id: "c2", businessName: "Discount Gutters", status: "Onboarding" }]);
     const f = await gatherAssistantFacts("org-1", now);
-    expect(f.clients[0]).toMatchObject({ searchClicksLast28Days: null, websiteSessionsLast28Days: null, seoAnalyst: null, openTasks: 0 });
+    expect(f.clients[0]).toMatchObject({ searchClicksLast28Days: null, websiteSessionsLast28Days: null, seoAnalyst: null, health: null, openTasks: 0 });
     expect(f.team).toEqual([]);
   });
 });

@@ -23,6 +23,8 @@ export interface AssistantFacts {
     websiteSessionsLast28Days: number | null;
     openTasks: number;
     openSiteIssues: number;
+    /** Client Health's latest level for this client (Fine, Watch or At risk) with its reasons, when it has been checked. */
+    health: { checkedOn: string; level: string; reasons: string[] } | null;
     /** The SEO Analyst's latest conclusion for this client, when there is one. */
     seoAnalyst: { analysedOn: string; headline: string; toDo: string[] } | null;
   }[];

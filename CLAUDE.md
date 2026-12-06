@@ -29,8 +29,11 @@ never run `npm run pilots` or `npm run db:seed:demo` against it, and no sample d
   - `notifications/*` — alerts by email and Telegram. Keep sending code out of modules
     that pages import.
   - `team/*` — the AI team (`roster.ts` lists the agents; `tick.ts` is its share of the
-    scheduler; `ask.ts` + `assistant.ts` answer the owner's questions, read-only). Every
-    piece of work is an `AgentRun` row. Nothing an agent writes leaves the tool on its own.
+    scheduler, one piece of work per tick; `ask.ts` + `assistant.ts` answer the owner's
+    questions, read-only). Each agent is a pure module (facts type, prompt, checks, rules
+    fallback: `seo-analysis`, `site-fix`, `client-health`, `content-plan`) plus a runner
+    that reads the database. Every piece of work is an `AgentRun` row with the facts it was
+    given. Nothing an agent writes leaves the tool on its own.
   - `telegram/*` — the alerts bot answering questions: `POST /api/telegram/webhook`
     (secret-gated, only the alerts chat is answered), voice notes via Google Speech-to-Text.
   - `audit.ts`, `telemetry.ts`, `api-logger.ts` — audit + observability.

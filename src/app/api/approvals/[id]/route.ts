@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/audit";
 import { approvalDecisionSchema } from "@/lib/schemas/approvals";
 import { processDueSends, providerFor, recipientAllowed, startSequence } from "@/lib/outreach/engine";
+import { acceptPlannedBrief } from "@/lib/team/content-planner";
 
 export const runtime = "nodejs";
 
@@ -89,7 +90,8 @@ export async function PATCH(req: Request, props: { params: Promise<{ id: string 
   } else if (approval.kind === "fix") {
     outcome = "Approved — ready to execute";
   } else {
-    outcome = "Approved";
+    // A brief from the Content Planner enters the Content Pipeline on a yes; any other request is only marked.
+    outcome = (await acceptPlannedBrief(approval)) ?? "Approved";
   }
   await prisma.approvalRequest.update({ where: { id: approval.id }, data: { outcome } });
 

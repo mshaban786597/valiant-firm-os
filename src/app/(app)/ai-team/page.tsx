@@ -10,6 +10,9 @@ import { TelegramQuestions } from "@/components/team/telegram-questions";
 import { prisma } from "@/lib/prisma";
 import { requireSessionOrg } from "@/lib/session-org";
 import type { Brief } from "@/lib/team/brief";
+import { LEVEL_LABEL, type HealthLevel, type HealthSignal, type HealthWords } from "@/lib/team/client-health";
+import type { ContentBrief } from "@/lib/team/content-plan";
+import type { FixPlan } from "@/lib/team/site-fix";
 import { TEAM, teamAgent } from "@/lib/team/roster";
 import type { SeoAnalysis, SeoFacts } from "@/lib/team/seo-analysis";
 import { KIND_LABEL, type StuckItem, type StuckKind } from "@/lib/team/work-review";
@@ -29,6 +32,15 @@ const IMPACT: Record<string, { label: string; variant: "success" | "danger" | "n
   neutral: { label: "For information", variant: "neutral" },
 };
 const PRIORITY: Record<string, "danger" | "warning" | "neutral"> = { High: "danger", Medium: "warning", Low: "neutral" };
+const HEALTH_VARIANT: Record<HealthLevel, "success" | "warning" | "danger"> = { ok: "success", watch: "warning", risk: "danger" };
+const APPROVAL_LABEL: Record<string, { label: string; variant: "warning" | "success" | "neutral" }> = {
+  PENDING: { label: "Waiting for your yes or no", variant: "warning" },
+  APPROVED: { label: "Approved, in the Content Pipeline", variant: "success" },
+  REJECTED: { label: "Turned down", variant: "neutral" },
+};
+type HealthOut = HealthWords & { level: HealthLevel; signals: HealthSignal[]; notMeasured: string[]; taskCreated: boolean };
+type PlanOut = { skipped?: string; approvalId?: string; brief?: ContentBrief };
+type NoteOut = FixPlan & { site: string; issue: string; severity: string; taskId: string | null; taskUpdated: boolean };
 
 export default async function AiTeamPage() {
   const { organizationId } = await requireSessionOrg();
@@ -63,10 +75,17 @@ export default async function AiTeamPage() {
   const totalTasks = monthly.reduce((n, m) => n + (m._sum.tasksCreated ?? 0), 0);
   const failed = recent.filter((r) => r.status === "failed" && r.createdAt >= since);
 
+  // The Site Technician's notes, newest first, and where each content brief stands.
+  const notes = recent.filter((r) => r.agent === "site_technician" && r.status === "ok");
+  const briefIds = recent.flatMap((r) => (r.agent === "content_planner" ? [(r.output as PlanOut).approvalId ?? ""] : [])).filter(Boolean);
+  const briefStatus = briefIds.length
+    ? await prisma.approvalRequest.findMany({ where: { organizationId, id: { in: briefIds } }, select: { id: true, status: true } })
+    : [];
+
   return (
     <PageShell title="AI Team" actions={<RunAgentButton label="Send the brief now" busyLabel="Writing the brief…" body={{ agent: "daily_brief" }} primary />}>
       <div className="rounded-xl border border-card-border bg-card p-4 text-sm text-muted">
-        Five agents work on a schedule, and the Assistant answers when you ask. They read what the tool has stored, write
+        Eight agents work on a schedule, and the Assistant answers when you ask. They read what the tool has stored, write
         analysis, drafts, tasks and alerts inside the tool, and tell you on the alert channels.{" "}
         <span className="font-semibold text-foreground">Nothing they write goes to a client, a prospect or a website on its own:</span>{" "}
         that waits for you in <Link href="/approvals" className="underline">Review &amp; Approvals</Link>. Every analysis is
@@ -82,7 +101,7 @@ export default async function AiTeamPage() {
 
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
         <KpiCard label="Pieces of work (30 days)" value={String(totalRuns)} hint="The whole team, questions included" />
-        <KpiCard label="Tasks added (30 days)" value={String(totalTasks)} hint="By the SEO Analyst" />
+        <KpiCard label="Tasks added (30 days)" value={String(totalTasks)} hint="By the SEO Analyst and Client Health" />
         <KpiCard label="Claude cost (30 days)" value={money(totalCost)} hint="From real token counts" />
         <KpiCard label="Failed (30 days)" value={String(failed.length)} hint={failed.length ? "See Recent work below" : "Nothing failed"} />
       </div>
@@ -209,28 +228,153 @@ export default async function AiTeamPage() {
         </section>
       </div>
 
+      <section className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="section-title">Website issues: the Technician&apos;s notes</h2>
+          <RunAgentButton label="Write the next note" busyLabel="Reading the issue…" body={{ agent: "site_technician" }} />
+        </div>
+        {notes.length === 0 ? (
+          <EmptyState title="No note written yet" description="The Site Technician writes one for each website issue that has stayed open two hours, one per scheduler tick." />
+        ) : (
+          <div className="space-y-2">
+            {notes.slice(0, 8).map((n) => {
+              const o = n.output as unknown as Partial<NoteOut>;
+              return (
+                <details key={n.id} className="rounded-xl border border-card-border bg-card p-3 shadow-card">
+                  <summary className="cursor-pointer text-sm">
+                    <span className="font-semibold">{o.site || n.client?.businessName || "Site"}</span>
+                    {n.client ? <span className="text-xs text-muted"> · {n.client.businessName}</span> : null}
+                    <span className="text-xs text-muted"> · {when(n.createdAt)}</span>
+                    <div className="mt-1">{n.headline}</div>
+                  </summary>
+                  <div className="mt-3 space-y-2 text-sm">
+                    {o.issue ? (
+                      <p className="text-xs text-muted">
+                        <span className="font-semibold text-foreground">The check said: </span>
+                        {o.issue}
+                      </p>
+                    ) : null}
+                    <p>
+                      <span className="font-semibold">Likely cause: </span>
+                      {o.likely_cause}
+                    </p>
+                    {o.how_to_confirm?.length ? (
+                      <div>
+                        <p className="text-xs font-semibold uppercase tracking-wide text-muted">Confirm first</p>
+                        <ol className="mt-1 list-decimal space-y-0.5 pl-5">
+                          {o.how_to_confirm.map((s, i) => (
+                            <li key={i}>{s}</li>
+                          ))}
+                        </ol>
+                      </div>
+                    ) : null}
+                    {o.fix_steps?.length ? (
+                      <div>
+                        <p className="text-xs font-semibold uppercase tracking-wide text-muted">Fix</p>
+                        <ol className="mt-1 list-decimal space-y-0.5 pl-5">
+                          {o.fix_steps.map((s, i) => (
+                            <li key={i}>{s}</li>
+                          ))}
+                        </ol>
+                      </div>
+                    ) : null}
+                    <p className="text-xs text-muted">
+                      Who: {o.who}. Effort: {o.effort}. If left: {o.if_left}
+                      {o.cannot_tell?.length ? ` Not known from the check: ${o.cannot_tell.join(" ")}` : ""}
+                    </p>
+                    <p className="text-xs text-muted">
+                      Written by {n.provider === "anthropic" ? "Claude" : "the built-in rules"} from the monitoring check&apos;s results, not from the site itself.{" "}
+                      {o.taskUpdated ? (
+                        <>
+                          The note is in the issue&apos;s task in <Link href="/delivery" className="underline">Delivery</Link>.
+                        </>
+                      ) : (
+                        "This issue has no open task, so the note is only here and in the issue's history."
+                      )}
+                    </p>
+                  </div>
+                </details>
+              );
+            })}
+            {notes.length > 8 ? <p className="text-xs text-muted">Showing the latest 8 of {notes.length} notes.</p> : null}
+          </div>
+        )}
+      </section>
+
       <section className="space-y-3">
-        <h2 className="section-title">SEO analysis by client</h2>
+        <h2 className="section-title">By client</h2>
         {clients.length === 0 ? (
-          <EmptyState title="No active client" description="The SEO Analyst works on active clients that have a synced Search Console or Analytics property." />
+          <EmptyState title="No active client" description="The SEO Analyst, Client Health and the Content Planner work on active clients." />
         ) : (
           clients.map((c) => {
             const run = latest("seo_analyst", c.id);
             const out = run ? (run.output as unknown as Partial<SeoAnalysis> & { tasksCreated?: string[]; skipped?: string }) : null;
             const facts = run?.facts ? (run.facts as unknown as SeoFacts) : null;
+            const health = latest("client_health", c.id);
+            const healthOut = health ? (health.output as unknown as Partial<HealthOut>) : null;
+            const plan = latest("content_planner", c.id);
+            const planOut = plan ? (plan.output as unknown as PlanOut) : null;
+            const planStatus = planOut?.approvalId ? briefStatus.find((b) => b.id === planOut.approvalId)?.status : undefined;
             return (
               <div key={c.id} className="rounded-xl border border-card-border bg-card p-4 shadow-card">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-semibold">{c.businessName}</h3>
+                    <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                      {c.businessName}
+                      {healthOut?.level ? <StatusBadge label={LEVEL_LABEL[healthOut.level]} variant={HEALTH_VARIANT[healthOut.level]} /> : null}
+                    </h3>
                     <p className="text-xs text-muted">
                       {run
                         ? `Analysed ${when(run.createdAt)}${run.period ? ` · data ${run.period.replace("..", " to ")}` : ""} · written by ${run.provider === "anthropic" ? "Claude" : "the built-in rules"}`
-                        : "Not analysed yet. The analyst takes one client per scheduler tick."}
+                        : "SEO not analysed yet. Each agent takes one client per scheduler tick."}
                     </p>
                   </div>
-                  <RunAgentButton label="Analyse now" busyLabel="Analysing…" body={{ agent: "seo_analyst", clientId: c.id }} />
+                  <div className="flex flex-wrap gap-2">
+                    <RunAgentButton label="Analyse now" busyLabel="Analysing…" body={{ agent: "seo_analyst", clientId: c.id }} />
+                    <RunAgentButton label="Check health" busyLabel="Checking…" body={{ agent: "client_health", clientId: c.id }} />
+                    <RunAgentButton label="Plan content" busyLabel="Planning…" body={{ agent: "content_planner", clientId: c.id }} />
+                  </div>
                 </div>
+
+                {health && healthOut ? (
+                  <div className="mt-3 rounded-lg border border-card-border bg-background/40 p-2.5">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-muted">Client health · checked {when(health.createdAt)}</p>
+                    <p className="mt-1 text-sm">{healthOut.headline}</p>
+                    {healthOut.signals?.length ? (
+                      <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs text-muted">
+                        {healthOut.signals.map((s, i) => (
+                          <li key={i}>{s.evidence}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    {healthOut.actions?.length ? (
+                      <p className="mt-1 text-xs">
+                        <span className="font-semibold">To do: </span>
+                        {healthOut.actions.join(" ")}
+                      </p>
+                    ) : null}
+                    <p className="mt-1 text-xs text-muted">
+                      The level is set by fixed rules; the wording is by {health.provider === "anthropic" ? "Claude" : "the rules"}.
+                      {healthOut.taskCreated ? " A check-in task was added to Delivery." : ""} {healthOut.notMeasured?.join(" ")}
+                    </p>
+                  </div>
+                ) : null}
+
+                {plan && planOut ? (
+                  <div className="mt-3 rounded-lg border border-card-border bg-background/40 p-2.5">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-muted">Content plan · {when(plan.createdAt)}</p>
+                    <p className="mt-1 text-sm">{plan.headline}</p>
+                    {planOut.skipped ? <p className="mt-1 text-xs text-muted">{planOut.skipped}</p> : null}
+                    {planOut.approvalId ? (
+                      <p className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                        <StatusBadge label={APPROVAL_LABEL[planStatus ?? ""]?.label ?? "Brief written"} variant={APPROVAL_LABEL[planStatus ?? ""]?.variant ?? "neutral"} />
+                        <Link href={planStatus === "APPROVED" ? "/content" : "/approvals"} className="underline">
+                          {planStatus === "APPROVED" ? "Open the Content Pipeline" : "Read the brief in Review & Approvals"}
+                        </Link>
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 {out?.skipped ? <p className="mt-3 text-sm text-muted">{out.skipped}</p> : null}
 
