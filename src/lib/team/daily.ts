@@ -18,7 +18,7 @@ export async function reviewOpenWork(organizationId: string, now: Date = new Dat
   const [tasks, approvals, drafts, unscoredLeads] = await Promise.all([
     prisma.task.findMany({
       where: { organizationId, isDemo: false, status: { not: TaskStatus.Completed } },
-      select: { title: true, status: true, dueDate: true, createdAt: true, updatedAt: true, client: { select: { businessName: true } } },
+      select: { id: true, title: true, status: true, dueDate: true, createdAt: true, updatedAt: true, client: { select: { businessName: true } } },
       take: 2000,
     }),
     prisma.approvalRequest.findMany({ where: { organizationId, status: ApprovalStatus.PENDING }, select: { title: true, createdAt: true }, take: 500 }),
@@ -31,7 +31,7 @@ export async function reviewOpenWork(organizationId: string, now: Date = new Dat
   ]);
   return reviewWork({
     now,
-    tasks: tasks.map((t) => ({ title: t.title, client: t.client.businessName, status: t.status, dueDate: t.dueDate, createdAt: t.createdAt, updatedAt: t.updatedAt })),
+    tasks: tasks.map((t) => ({ id: t.id, title: t.title, client: t.client.businessName, status: t.status, dueDate: t.dueDate, createdAt: t.createdAt, updatedAt: t.updatedAt })),
     approvals,
     reportDrafts: drafts.map((r) => ({ client: r.client.businessName, month: r.month, createdAt: r.createdAt })),
     unscoredLeads,
@@ -58,15 +58,15 @@ export async function runTeamLead(organizationId: string, now: Date = new Date()
 
 /**
  * Which of the other agents' runs belong in the brief: every note on a
- * website issue, a client that is not fine, and a content brief that was
- * actually written. A client found fine and a week with nothing to write are
- * left out.
+ * website issue, a client that is not fine, a content plan that has options,
+ * and what the Task Checker closed or opened again. A client found fine and
+ * a week with nothing to plan are left out.
  */
 export function worthBriefing(agent: string, output: unknown): boolean {
-  const out = (output ?? {}) as { level?: string; approvalId?: string | null };
-  if (agent === "site_technician") return true;
+  const out = (output ?? {}) as { level?: string; options?: unknown[] };
+  if (agent === "site_technician" || agent === "task_checker") return true;
   if (agent === "client_health") return out.level === "watch" || out.level === "risk";
-  if (agent === "content_planner") return !!out.approvalId;
+  if (agent === "content_planner") return (out.options?.length ?? 0) > 0;
   return false;
 }
 
@@ -86,7 +86,7 @@ export async function gatherBriefFacts(organizationId: string, review: WorkRevie
     prisma.lead.count({ where: { organizationId, isDemo: false, leadScore: null } }),
     prisma.client.findMany({ where: { organizationId, isDemo: false }, select: { id: true, businessName: true }, orderBy: { businessName: "asc" } }),
     prisma.agentRun.findMany({
-      where: { organizationId, agent: { in: ["seo_analyst", "site_technician", "client_health", "content_planner"] }, status: "ok", createdAt: { gte: since } },
+      where: { organizationId, agent: { in: ["seo_analyst", "site_technician", "client_health", "content_planner", "task_checker"] }, status: "ok", createdAt: { gte: since } },
       select: { agent: true, headline: true, tasksCreated: true, output: true, client: { select: { businessName: true } } },
       orderBy: { createdAt: "desc" },
       take: 80,

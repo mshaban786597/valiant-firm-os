@@ -1,4 +1,4 @@
-import { ApprovalStatus, ContentStatus, type ApprovalRequest, type Prisma } from "@prisma/client";
+import { ContentStatus, TaskPriority, type ApprovalRequest, type Prisma } from "@prisma/client";
 import { aiStructured } from "@/lib/ai/llm-json";
 import { logAiEvent } from "@/lib/ai/log";
 import { writeAuditLog } from "@/lib/audit";
@@ -9,31 +9,33 @@ import { windowRange } from "@/lib/seo/windows";
 import {
   CONTENT_PLANNER_SYSTEM,
   MAX_PAGES,
-  MAX_WAITING_BRIEFS,
   PLANNER_SOURCE,
-  briefText,
-  MIN_TARGET_IMPRESSIONS,
-  checkBrief,
+  checkPlan,
   contentPlanSchema,
   contentPlannerPrompt,
-  hasTarget,
-  isBrandQuery,
-  splitQueries,
-  type ContentBrief,
+  highImpressionQueries,
+  optionNumbers,
+  optionText,
+  planHeadline,
+  ruleContentPlan,
   type ContentFacts,
-  type QueryFact,
+  type PlanOption,
 } from "@/lib/team/content-plan";
 import { saveAgentRun } from "@/lib/team/runs";
 
 const DAY = 86_400_000;
 type ClientRef = { id: string; organizationId: string; businessName: string };
-type PlannerPayload = ContentBrief & { source: string; clientId: string; site: string; evidence: QueryFact; period: ContentFacts["period"] };
 
-const plannerApprovals = (client: ClientRef) => ({ organizationId: client.organizationId, kind: "content", entityType: "Client", entityId: client.id });
+/** What a planner run stores: the options and the period they were read from. */
+export interface PlanOutput {
+  options?: PlanOption[];
+  period?: ContentFacts["period"];
+  skipped?: string;
+}
 
 /** The search facts for one client, from what the Search Console sync stored. Null without a synced property. */
 export async function gatherContentFacts(client: ClientRef, now: Date = new Date()): Promise<ContentFacts | null> {
-  const [row, gsc, items, approvals] = await Promise.all([
+  const [row, gsc, items, earlier] = await Promise.all([
     prisma.client.findFirst({ where: { id: client.id, organizationId: client.organizationId }, select: { targetServices: true, targetLocations: true, servicePurchased: true } }),
     prisma.gscProperty.findMany({
       where: { organizationId: client.organizationId, clientId: client.id, dataSource: "live", disconnectedAt: null, periodEnd: { not: null } },
@@ -41,11 +43,11 @@ export async function gatherContentFacts(client: ClientRef, now: Date = new Date
       orderBy: { impressions28d: "desc" },
     }),
     prisma.contentItem.findMany({ where: { organizationId: client.organizationId, clientId: client.id }, select: { title: true, targetKeyword: true, status: true }, take: 300 }),
-    // What the planner already asked about: waiting, or turned down in the last three months.
-    prisma.approvalRequest.findMany({
-      where: { ...plannerApprovals(client), OR: [{ status: ApprovalStatus.PENDING }, { status: ApprovalStatus.REJECTED, createdAt: { gte: new Date(now.getTime() - 90 * DAY) } }] },
-      select: { status: true, payload: true },
-      take: 100,
+    // Options the owner turned down in the last three months are not offered again.
+    prisma.agentRun.findMany({
+      where: { organizationId: client.organizationId, agent: "content_planner", clientId: client.id, status: "ok", createdAt: { gte: new Date(now.getTime() - 90 * DAY) } },
+      select: { output: true },
+      take: 30,
     }),
   ]);
   if (gsc.length === 0) return null;
@@ -59,15 +61,12 @@ export async function gatherContentFacts(client: ClientRef, now: Date = new Date
 
   const sites: ContentFacts["sites"] = gsc.map((p) => {
     const mine = metrics.filter((m) => m.propertyId === p.id);
-    const { near, other } = splitQueries(
-      mine
-        .filter((m) => m.dimension === "query" && !isBrandQuery(m.key, client.businessName))
-        .map((m) => ({ query: m.key, position: m.position ?? 0, impressions: m.impressions, clicks: m.clicks })),
-    );
     return {
       site: siteHost(p.siteUrl),
-      queriesNearPageOne: near,
-      otherQueries: other,
+      highImpressionQueries: highImpressionQueries(
+        mine.filter((m) => m.dimension === "query").map((m) => ({ query: m.key, position: m.position ?? 0, impressions: m.impressions, clicks: m.clicks })),
+        client.businessName,
+      ),
       topPages: mine
         .filter((m) => m.dimension === "page")
         .slice(0, MAX_PAGES)
@@ -75,10 +74,7 @@ export async function gatherContentFacts(client: ClientRef, now: Date = new Date
     };
   });
 
-  const asked = approvals.flatMap((a) => {
-    const p = a.payload as Partial<PlannerPayload> | null;
-    return p?.source === PLANNER_SOURCE && p.target_keyword ? [{ title: p.title ?? "", targetKeyword: p.target_keyword, status: a.status === ApprovalStatus.PENDING ? "Waiting for a yes or no" : "Turned down" }] : [];
-  });
+  const dismissed = earlier.flatMap((r) => ((r.output as PlanOutput | null)?.options ?? []).filter((o) => o.decision === "dismissed"));
   const services = row?.targetServices.length ? row.targetServices : row?.servicePurchased ? [row.servicePurchased] : [];
   return {
     client: client.businessName,
@@ -86,7 +82,10 @@ export async function gatherContentFacts(client: ClientRef, now: Date = new Date
     locations: row?.targetLocations ?? [],
     period: windowRange(gsc[0]!.periodEnd!, 28),
     sites,
-    alreadyPlanned: [...items.map((i) => ({ title: i.title, targetKeyword: i.targetKeyword, status: i.status as string })), ...asked],
+    alreadyPlanned: [
+      ...items.map((i) => ({ title: i.title, targetKeyword: i.targetKeyword, status: i.status as string })),
+      ...dismissed.map((o) => ({ title: o.title, targetKeyword: o.target_keyword, status: "Turned down" })),
+    ],
   };
 }
 
@@ -95,122 +94,143 @@ export interface PlannerResult {
   runId: string | null;
   headline: string;
   provider: "anthropic" | "rules";
-  /** The approval that holds the brief, when one was written. */
-  approvalId: string | null;
+  /** How many options the plan offers. */
+  options: number;
   skipped?: string;
 }
 
 /**
- * Plan one piece of content for a client: read the stored search facts, ask
- * Claude for a brief, hold it against the facts and put it in Review &
- * Approvals. Nothing enters the Content Pipeline until the owner says yes,
- * and nothing is ever published from here. Without Claude no brief is
- * written: a brief is judgement, and the built-in rules have none.
+ * Plan a client's content for the week: read the stored search facts, ask
+ * Claude for the topics most worth writing, hold them against the facts and
+ * store the plan as options for the owner. When Claude is not connected, or
+ * none of its topics stand, the built-in rules list the highest-impression
+ * queries instead. Nothing enters the Content Pipeline until the owner adds
+ * an option, and nothing is ever published from here.
  */
 export async function runContentPlanner(client: ClientRef, opts: { now?: Date; announce?: boolean } = {}): Promise<PlannerResult> {
   const now = opts.now ?? new Date();
   const skip = async (headline: string, skipped: string, facts?: ContentFacts): Promise<PlannerResult> => {
-    const runId = await saveAgentRun({ organizationId: client.organizationId, agent: "content_planner", clientId: client.id, provider: "rules", headline, output: { skipped }, facts });
-    return { ok: true, runId, headline, provider: "rules", approvalId: null, skipped };
+    const runId = await saveAgentRun({ organizationId: client.organizationId, agent: "content_planner", clientId: client.id, provider: "rules", headline, output: { skipped } satisfies PlanOutput, facts });
+    return { ok: true, runId, headline, provider: "rules", options: 0, skipped };
   };
 
   const facts = await gatherContentFacts(client, now);
   if (!facts) return skip(`${client.businessName}: no search data to plan from`, "No synced Search Console property is linked to this client.");
-  if (!hasTarget(facts)) {
-    return skip(`${client.businessName}: no query is close to page one yet`, `No query averaged position 8 to 20 with at least ${MIN_TARGET_IMPRESSIONS} impressions in the last 28 days.`, facts);
-  }
-  const waiting = await prisma.approvalRequest.count({ where: { ...plannerApprovals(client), status: ApprovalStatus.PENDING } });
-  if (waiting >= MAX_WAITING_BRIEFS) {
-    return skip(`${client.businessName}: ${waiting} content briefs are still waiting for your yes or no`, "No new brief is written while earlier ones wait in Review & Approvals.", facts);
+  if (!facts.sites.some((s) => s.highImpressionQueries.length > 0)) {
+    return skip(`${client.businessName}: no query has enough impressions yet`, "No query outside the top three had 10 or more impressions in the last 28 days.", facts);
   }
 
-  const ai = await aiStructured(CONTENT_PLANNER_SYSTEM, contentPlannerPrompt(facts), contentPlanSchema, "medium");
-  if (!ai) return skip(`${client.businessName}: no brief written, Claude was not available`, "A content brief needs Claude; the built-in rules do not write one.", facts);
+  const ai = await aiStructured(CONTENT_PLANNER_SYSTEM, contentPlannerPrompt(facts), contentPlanSchema, "low");
+  const fromClaude = ai ? checkPlan(ai.value, facts) : [];
+  const provider: "anthropic" | "rules" = fromClaude.length > 0 ? "anthropic" : "rules";
+  const options = provider === "anthropic" ? fromClaude : ruleContentPlan(facts);
+  if (options.length === 0) return skip(`${client.businessName}: everything worth writing is already planned`, "Every high-impression query is already in the Content Pipeline or was turned down.", facts);
 
-  const checked = checkBrief(ai.value, facts);
-  const period = `${facts.period.startDate}..${facts.period.endDate}`;
-  const log = (payloadOut: unknown) =>
-    logAiEvent({
-      organizationId: client.organizationId,
-      agentName: "Content Planner",
-      inputType: "content_facts",
-      outputType: "content_brief_json",
-      status: "success",
-      relatedRecord: client.id,
-      payloadIn: facts,
-      payloadOut,
-      tokensUsed: ai.tokensUsed ?? 0,
-      costEstimate: ai.costEstimate ?? 0,
-    }).catch(() => {});
-
-  if (!checked.ok) {
-    const headline = `${client.businessName}: no content brief this week`;
-    const runId = await saveAgentRun({
-      organizationId: client.organizationId,
-      agent: "content_planner",
-      clientId: client.id,
-      period,
-      provider: "anthropic",
-      headline,
-      output: { skipped: checked.reason },
-      facts,
-      tokensUsed: ai.tokensUsed,
-      costEstimate: ai.costEstimate,
-    });
-    await log({ skipped: checked.reason });
-    return { ok: true, runId, headline, provider: "anthropic", approvalId: null, skipped: checked.reason };
-  }
-
-  const { brief, evidence, site } = checked;
-  const payload: PlannerPayload = { ...brief, source: PLANNER_SOURCE, clientId: client.id, site, evidence, period: facts.period };
-  const approval = await prisma.approvalRequest.create({
-    data: {
-      organizationId: client.organizationId,
-      kind: "content",
-      title: `Content brief → ${client.businessName}: ${brief.title}`.slice(0, 200),
-      body: briefText(brief, evidence, facts, site),
-      payload: payload as unknown as Prisma.InputJsonValue,
-      entityType: "Client",
-      entityId: client.id,
-    },
-  });
-  await writeAuditLog({ organizationId: client.organizationId, action: "approval.request", entity: "ApprovalRequest", entityId: approval.id, meta: { kind: "content", clientId: client.id, by: PLANNER_SOURCE } });
-
-  const headline = `${client.businessName}: write "${brief.title}" (position ${evidence.avgPosition}, ${evidence.impressions} impressions for "${evidence.query}")`.slice(0, 300);
+  const headline = planHeadline(client.businessName, options);
   const runId = await saveAgentRun({
     organizationId: client.organizationId,
     agent: "content_planner",
     clientId: client.id,
-    period,
-    provider: "anthropic",
+    period: `${facts.period.startDate}..${facts.period.endDate}`,
+    provider,
     headline,
-    output: { brief, evidence, site, approvalId: approval.id },
+    output: { options, period: facts.period } satisfies PlanOutput,
     facts,
-    tokensUsed: ai.tokensUsed,
-    costEstimate: ai.costEstimate,
+    tokensUsed: ai?.tokensUsed,
+    costEstimate: ai?.costEstimate,
   });
-  await log(brief);
+  await logAiEvent({
+    organizationId: client.organizationId,
+    agentName: "Content Planner",
+    inputType: "content_facts",
+    outputType: "content_plan_json",
+    status: provider === "rules" ? "fallback" : "success",
+    relatedRecord: runId ?? client.id,
+    payloadIn: facts,
+    payloadOut: options,
+    tokensUsed: ai?.tokensUsed ?? 0,
+    costEstimate: ai?.costEstimate ?? 0,
+  }).catch(() => {});
 
   if (opts.announce !== false) {
     await notify({
       organizationId: client.organizationId,
       event: "team_report",
       title: `Content Planner, ${headline}`,
-      body: `${brief.why}\n\nThe brief is waiting for your yes or no. Nothing is written or published until then.`,
-      path: "/approvals",
+      body: `${options.map((o, i) => `${i + 1}. ${o.title}\n   ${optionNumbers(o)}`).join("\n")}\n\nPick the ones to write on the AI Team page. Nothing is written or published until you do.`,
+      path: "/ai-team",
     }).catch(() => []);
   }
-  return { ok: true, runId, headline, provider: "anthropic", approvalId: approval.id };
+  return { ok: true, runId, headline, provider, options: options.length };
+}
+
+export interface DecisionResult {
+  ok: boolean;
+  message: string;
 }
 
 /**
- * What a yes does to one of the planner's briefs: it becomes an item in the
- * Content Pipeline, at the Brief stage, for someone to write. Returns the
- * line shown as the approval's outcome, or null when the approval is not one
- * of the planner's.
+ * The owner's choice on one option of a plan. "add" puts it in the Content
+ * Pipeline at the Brief stage and adds a writing task to Delivery; "dismiss"
+ * records that it is not wanted, so it is not offered again. Either way the
+ * option is decided once.
+ */
+export async function decidePlanOption(organizationId: string, runId: string, index: number, decision: "add" | "dismiss", userId?: string | null): Promise<DecisionResult> {
+  const run = await prisma.agentRun.findFirst({ where: { id: runId, organizationId, agent: "content_planner" }, select: { id: true, clientId: true, provider: true, output: true } });
+  const output = (run?.output ?? {}) as PlanOutput;
+  const option = output.options?.[index];
+  if (!run || !run.clientId || !option) return { ok: false, message: "That option no longer exists. Reload the page." };
+  if (option.decision) return { ok: false, message: option.decision === "added" ? "That option is already in the Content Pipeline." : "That option was already turned down." };
+
+  const options = output.options!.map((o, i) => (i === index ? { ...o, decision: decision === "add" ? ("added" as const) : ("dismissed" as const) } : o));
+  if (decision === "add") {
+    const client = await prisma.client.findFirst({ where: { id: run.clientId, organizationId }, select: { id: true, targetLocations: true } });
+    if (!client) return { ok: false, message: "The client no longer exists." };
+    const brief = optionText(option, output.period ?? { startDate: "", endDate: "" }, run.provider === "anthropic" ? "anthropic" : "rules");
+    const item = await prisma.contentItem.create({
+      data: {
+        organizationId,
+        clientId: client.id,
+        title: option.title,
+        targetKeyword: option.target_keyword,
+        secondaryKeywords: option.secondary_keywords,
+        location: client.targetLocations[0] ?? null,
+        contentType: option.page_advice,
+        status: ContentStatus.Brief,
+        briefDraft: { ...option, source: PLANNER_SOURCE, runId: run.id } as unknown as Prisma.InputJsonValue,
+      },
+      select: { id: true },
+    });
+    const task = await prisma.task.create({
+      data: {
+        organizationId,
+        clientId: client.id,
+        title: `Write: ${option.title}`.slice(0, 190),
+        description: brief,
+        serviceType: "Content",
+        priority: TaskPriority.Medium,
+      },
+      select: { id: true },
+    });
+    await writeAuditLog({ organizationId, userId, action: "content.brief_added", entity: "ContentItem", entityId: item.id, meta: { runId: run.id, taskId: task.id, by: PLANNER_SOURCE } });
+  } else {
+    await writeAuditLog({ organizationId, userId, action: "content.option_dismissed", entity: "AgentRun", entityId: run.id, meta: { keyword: option.target_keyword } });
+  }
+  await prisma.agentRun.update({ where: { id: run.id }, data: { output: { ...output, options } as unknown as Prisma.InputJsonValue } });
+  return {
+    ok: true,
+    message: decision === "add" ? `"${option.title}" is in the Content Pipeline and has a writing task in Delivery.` : `"${option.title}" will not be offered again.`,
+  };
+}
+
+/**
+ * A yes to a brief the first version of the planner put in Review &
+ * Approvals: it becomes an item in the Content Pipeline. Returns the line
+ * shown as the approval's outcome, or null when the approval is not one of
+ * the planner's.
  */
 export async function acceptPlannedBrief(approval: Pick<ApprovalRequest, "id" | "organizationId" | "kind" | "payload">): Promise<string | null> {
-  const p = approval.payload as Partial<PlannerPayload> | null;
+  const p = approval.payload as { source?: string; clientId?: string; title?: string; target_keyword?: string; secondary_keywords?: string[]; page_advice?: string } | null;
   if (approval.kind !== "content" || p?.source !== PLANNER_SOURCE || !p.clientId || !p.title || !p.target_keyword) return null;
   const client = await prisma.client.findFirst({ where: { id: p.clientId, organizationId: approval.organizationId }, select: { id: true, targetLocations: true } });
   if (!client) return "Approved — the client no longer exists, so nothing was added";
@@ -224,8 +244,6 @@ export async function acceptPlannedBrief(approval: Pick<ApprovalRequest, "id" | 
       location: client.targetLocations[0] ?? null,
       contentType: p.page_advice ?? null,
       status: ContentStatus.Brief,
-      internalLinks: p.internal_links ?? [],
-      schemaType: p.schema_recommendation?.slice(0, 190) ?? null,
       briefDraft: { ...p, approvalId: approval.id } as unknown as Prisma.InputJsonValue,
     },
     select: { id: true },

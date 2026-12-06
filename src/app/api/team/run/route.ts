@@ -8,6 +8,7 @@ import { LEVEL_LABEL } from "@/lib/team/client-health";
 import { runContentPlanner } from "@/lib/team/content-planner";
 import { runAccountManager, runTeamLead } from "@/lib/team/daily";
 import { nextIncidentForTechnician, runSiteTechnician } from "@/lib/team/site-technician";
+import { runTeamTick, tickLine } from "@/lib/team/tick";
 import { runSeoAnalyst } from "@/lib/team/seo-analyst";
 
 export const runtime = "nodejs";
@@ -19,6 +20,7 @@ const bodySchema = z.discriminatedUnion("agent", [
   z.object({ agent: z.literal("client_health"), clientId: z.string().uuid() }),
   z.object({ agent: z.literal("content_planner"), clientId: z.string().uuid() }),
   z.object({ agent: z.literal("site_technician") }),
+  z.object({ agent: z.literal("team") }),
   z.object({ agent: z.literal("daily_brief") }),
 ]);
 
@@ -29,6 +31,7 @@ const bodySchema = z.discriminatedUnion("agent", [
  *   { agent: "client_health", clientId } check one client; no message is sent
  *   { agent: "content_planner", clientId } plan one client's next content; a brief goes to Review & Approvals
  *   { agent: "site_technician" }         write the note for the next open website issue that has none
+ *   { agent: "team" }                    everything that is due now (not the brief), for about half a minute
  *   { agent: "daily_brief" }             the Team Lead's check and the brief, sent to the alert channels
  */
 export async function POST(req: Request) {
@@ -62,6 +65,14 @@ export async function POST(req: Request) {
     });
   }
 
+  if (parsed.data.agent === "team") {
+    // The same work the scheduler does, now, with more time than a scheduler tick gets.
+    const done = await runTeamTick(new Date(), { organizationId: org.organizationId, skipBrief: true, budgetMs: 35_000, maxPieces: 6 });
+    await writeAuditLog({ organizationId: org.organizationId, userId: org.userId, action: "team.run", entity: "AgentRun", meta: { agent: "team", ...done } });
+    const line = tickLine(done);
+    return NextResponse.json({ ok: true, message: line ? `${line.replace("AI team: ", "Done: ")}. Press again if more is waiting.` : "Nothing is due right now: every agent is up to date." });
+  }
+
   if (parsed.data.agent === "site_technician") {
     // By hand there is no waiting period: the owner asked, so the oldest open issue without a note is taken now.
     const incidentId = await nextIncidentForTechnician(org.organizationId, { now: new Date(Date.now() + 86_400_000) });
@@ -93,7 +104,7 @@ export async function POST(req: Request) {
     } else {
       const result = await runContentPlanner(client, { announce: false });
       runId = result.runId;
-      message = result.approvalId ? `${result.headline}. The brief is in Review & Approvals.` : `${result.headline}. ${result.skipped ?? ""}`.trim();
+      message = result.options ? `${result.headline}. Pick the options below.` : `${result.headline}. ${result.skipped ?? ""}`.trim();
     }
     await writeAuditLog({
       organizationId: org.organizationId,

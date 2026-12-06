@@ -34,6 +34,9 @@ never run `npm run pilots` or `npm run db:seed:demo` against it, and no sample d
     fallback: `seo-analysis`, `site-fix`, `client-health`, `content-plan`) plus a runner
     that reads the database. Every piece of work is an `AgentRun` row with the facts it was
     given. Nothing an agent writes leaves the tool on its own.
+    `task-check.ts` closes a task that came from a website check once the check passes
+    and reopens one marked done whose check still fails (rules only). The owner's options
+    on the AI Team page go through `/api/team/task` and `/api/team/content-option`.
   - `telegram/*` — the alerts bot answering questions: `POST /api/telegram/webhook`
     (secret-gated, only the alerts chat is answered), voice notes via Google Speech-to-Text.
   - `audit.ts`, `telemetry.ts`, `api-logger.ts` — audit + observability.

@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
-  incident: { findFirst: vi.fn(), findMany: vi.fn() },
+  incident: { findFirst: vi.fn(), findMany: vi.fn(), count: vi.fn() },
   incidentEvent: { create: vi.fn() },
   monitorCheck: { findMany: vi.fn() },
-  task: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn(), count: vi.fn(), create: vi.fn() },
-  agentRun: { create: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
+  task: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn(), count: vi.fn(), create: vi.fn() },
+  agentRun: { create: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
   aiLog: { create: vi.fn() },
   auditLog: { create: vi.fn() },
   client: { findFirst: vi.fn() },
@@ -20,10 +20,13 @@ const db = vi.hoisted(() => ({
 }));
 const ai = vi.hoisted(() => ({ aiStructured: vi.fn() }));
 const notify = vi.hoisted(() => vi.fn());
+const checks = vi.hoisted(() => ({ runMonitorCheck: vi.fn(), recordCheckResult: vi.fn() }));
 
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
 vi.mock("@/lib/ai/llm-json", () => ai);
 vi.mock("@/lib/notifications/dispatch", () => ({ notify }));
+vi.mock("@/lib/monitoring/runner", () => ({ runMonitorCheck: checks.runMonitorCheck }));
+vi.mock("@/lib/monitoring/incidents", () => ({ recordCheckResult: checks.recordCheckResult }));
 
 import {
   DRAFT_DAYS_WATCH,
@@ -40,23 +43,28 @@ import {
 } from "@/lib/team/client-health";
 import { runClientHealth } from "@/lib/team/client-health-run";
 import {
+  ALREADY_WINNING_POSITION,
   CONTENT_PLANNER_SYSTEM,
-  MAX_WAITING_BRIEFS,
-  MIN_TARGET_IMPRESSIONS,
+  MAX_OPTIONS,
   PLANNER_SOURCE,
-  briefText,
-  checkBrief,
+  PLANNER_TASK_MARK,
+  checkPlan,
   contentPlannerPrompt,
-  hasTarget,
+  highImpressionQueries,
   isBrandQuery,
-  splitQueries,
+  optionNumbers,
+  optionText,
+  planHeadline,
+  ruleContentPlan,
+  sameTopic,
   type ContentFacts,
   type ContentPlan,
 } from "@/lib/team/content-plan";
-import { acceptPlannedBrief, runContentPlanner } from "@/lib/team/content-planner";
+import { acceptPlannedBrief, decidePlanOption, runContentPlanner } from "@/lib/team/content-planner";
 import { worthBriefing } from "@/lib/team/daily";
 import { MAX_STEPS, SITE_TECHNICIAN_SYSTEM, TECHNICIAN_MARK, planNote, rulePlan, technicianPrompt, tidyPlan, type FixPlan, type IssueFacts } from "@/lib/team/site-fix";
 import { CRITICAL_AFTER_MINUTES, OTHER_AFTER_MINUTES, incidentPeriod, pickIncident, runSiteTechnician } from "@/lib/team/site-technician";
+import { CHECKER_MARK, CLOSE_AFTER_HOURS, checkerHeadline, runTaskChecker, settleTask, taskVerdict, type LinkedIssue } from "@/lib/team/task-check";
 
 const d = (iso: string) => new Date(iso);
 const now = d("2026-12-07T09:00:00Z");
@@ -428,229 +436,456 @@ describe("Client Health: one client", () => {
 /* ------------------------------------------------------------------ Content Planner */
 
 const content: ContentFacts = {
-  client: "Polar Insulation",
-  services: ["Spray foam insulation", "Crawl space encapsulation"],
-  locations: ["Panama City, FL"],
+  client: "New Vision Gutters",
+  services: [],
+  locations: ["Tallahassee, FL"],
   period: { startDate: "2026-11-06", endDate: "2026-12-03" },
   sites: [
     {
-      site: "polarinsulation.us",
-      queriesNearPageOne: [
-        { query: "crawl space encapsulation panama city", avgPosition: 11.4, impressions: 240, clicks: 3 },
-        { query: "crawl space insulation", avgPosition: 18.2, impressions: 83, clicks: 0 },
+      site: "newvisiongutters.com",
+      highImpressionQueries: [
+        { query: "how to remodel gutter", avgPosition: 5.8, impressions: 7930, clicks: 2 },
+        { query: "replace gutters", avgPosition: 63.4, impressions: 206, clicks: 0 },
+        { query: "gutter leak repair", avgPosition: 43, impressions: 193, clicks: 0 },
+        { query: "replacing gutters", avgPosition: 64.6, impressions: 104, clicks: 0 },
+        { query: "gutter cleaning tallahassee fl", avgPosition: 34, impressions: 82, clicks: 0 },
+        { query: "gutter cleaning tallahassee", avgPosition: 33.4, impressions: 39, clicks: 0 },
       ],
-      otherQueries: [{ query: "crawl space vapor barrier panama city", avgPosition: 31, impressions: 40, clicks: 0 }],
       topPages: [
-        { page: "https://polarinsulation.us/crawl-space-encapsulation/", clicks: 4, impressions: 610, avgPosition: 14.2 },
-        { page: "https://polarinsulation.us/", clicks: 30, impressions: 2100, avgPosition: 9.1 },
+        { page: "https://newvisiongutters.com/how-to-replace-gutter/", clicks: 2, impressions: 8400, avgPosition: 6.1 },
+        { page: "https://newvisiongutters.com/fix-leaky-gutters/", clicks: 0, impressions: 300, avgPosition: 41 },
       ],
     },
   ],
-  alreadyPlanned: [{ title: "Attic insulation guide", targetKeyword: "attic insulation panama city", status: "Brief" }],
+  alreadyPlanned: [{ title: "Leaky gutters", targetKeyword: "gutter leak repair", status: "Brief" }],
 };
 
-const planned: ContentPlan = {
-  headline: "Polar Insulation: improve the crawl space encapsulation page (position 11.4, 240 impressions).",
-  worth_writing: true,
-  reason: "",
-  brief: {
-    title: "Crawl Space Encapsulation in Panama City",
-    target_keyword: "Crawl Space Encapsulation Panama City",
-    secondary_keywords: ["crawl space insulation", "crawl space vapor barrier panama city", "cheap crawl space repair", "crawl space encapsulation panama city"],
-    why: "It averages position 11.4 with 240 impressions over the 28 days.",
-    page_advice: "improve_existing_page",
-    existing_page: "https://polarinsulation.us/crawl-space-encapsulation/",
-    search_intent: "Someone looking for a local company to encapsulate a crawl space.",
-    heading_structure: ["What crawl space encapsulation is", "Signs a crawl space needs it", "How the work is done"],
-    faq_questions: ["How long does crawl space encapsulation take?"],
-    internal_links: ["https://polarinsulation.us/", "https://polarinsulation.us/made-up-page/"],
-    schema_recommendation: "Service schema with the areas served.",
-    local_notes: "Mention Panama City, FL.",
-  },
-};
-
-describe("Content Planner: what it chooses from", () => {
-  it("keeps queries at position 8 to 20 with enough impressions, most impressions first", () => {
-    const { near, other } = splitQueries([
-      { query: "on page one", position: 4.2, impressions: 900, clicks: 40 },
-      { query: "close", position: 11.44, impressions: 240, clicks: 3 },
-      { query: "closer", position: 8, impressions: 300, clicks: 9 },
-      { query: "edge", position: 20, impressions: 10, clicks: 0 },
-      { query: "too rare", position: 12, impressions: 9, clicks: 0 },
-      { query: "far", position: 20.1, impressions: 500, clicks: 0 },
-    ]);
-    expect(near.map((q) => q.query)).toEqual(["closer", "close", "edge"]);
-    expect(near[1]).toEqual({ query: "close", avgPosition: 11.4, impressions: 240, clicks: 3 });
-    expect(other.map((q) => q.query)).toEqual(["on page one", "far", "too rare"]);
-  });
-
-  it("is told to copy keywords from the facts, that it has not read the site, and to write nothing rather than force a brief", () => {
-    expect(CONTENT_PLANNER_SYSTEM).toContain('must be copied exactly from "queriesNearPageOne"');
-    expect(CONTENT_PLANNER_SYSTEM).toContain("You have not read the website");
-    expect(CONTENT_PLANNER_SYSTEM).toContain("Do not force a brief");
-    expect(CONTENT_PLANNER_SYSTEM).toContain("no promise of a ranking");
-    // Lessons from the live trial: the reason was said twice, and "free estimate" appeared in an outline.
-    expect(CONTENT_PLANNER_SYSTEM).toContain('do not repeat them in "why"');
-    expect(CONTENT_PLANNER_SYSTEM).toContain("free estimates or other offers");
-    expect(contentPlannerPrompt(content)).toContain('"alreadyPlanned"');
-  });
+const topic = (over: Partial<ContentPlan["topics"][number]>): ContentPlan["topics"][number] => ({
+  title: "How to Remodel or Replace Gutters",
+  target_keyword: "How To Remodel Gutter",
+  secondary_keywords: ["replace gutters", "replacing gutters", "gutter remodel cost"],
+  why: "The page already sits just off the top three for this.",
+  page_advice: "improve_existing_page",
+  existing_page: "https://newvisiongutters.com/how-to-replace-gutter/",
+  search_intent: "Someone deciding whether to replace their gutters.",
+  heading_structure: ["When gutters need replacing", "Remodel or replace"],
+  faq_questions: ["How long do gutters last?"],
+  ...over,
 });
 
-describe("Content Planner: the brief is held against the facts", () => {
-  it("keeps the keyword as the facts spell it, and only related terms and pages that are in the facts", () => {
-    const c = checkBrief(planned, content);
-    expect(c.ok).toBe(true);
-    if (!c.ok) return;
-    expect(c.site).toBe("polarinsulation.us");
-    expect(c.evidence).toEqual({ query: "crawl space encapsulation panama city", avgPosition: 11.4, impressions: 240, clicks: 3 });
-    expect(c.brief.target_keyword).toBe("crawl space encapsulation panama city");
-    expect(c.brief.secondary_keywords).toEqual(["crawl space insulation", "crawl space vapor barrier panama city"]);
-    expect(c.brief.internal_links).toEqual(["https://polarinsulation.us/"]);
-    expect(c.brief.existing_page).toBe("https://polarinsulation.us/crawl-space-encapsulation/");
-    expect(c.brief.page_advice).toBe("improve_existing_page");
-  });
+const planned: ContentPlan = {
+  headline: "New Vision Gutters: the gutter remodel page, 7,930 impressions.",
+  topics: [
+    topic({}),
+    topic({ title: "Gutter Cleaning in Tallahassee", target_keyword: "gutter cleaning tallahassee fl", secondary_keywords: ["gutter cleaning tallahassee"], page_advice: "new_page", existing_page: "" }),
+  ],
+};
 
-  it("drops a brief whose keyword is not a query the site is close to page one for", () => {
-    const c = checkBrief({ ...planned, brief: { ...planned.brief, target_keyword: "best insulation company in florida" } }, content);
-    expect(c).toEqual({ ok: false, reason: 'The suggested keyword "best insulation company in florida" is not among the queries the site is close to page one for, so the brief was dropped.' });
-    expect(checkBrief({ ...planned, brief: { ...planned.brief, target_keyword: "crawl space vapor barrier panama city" } }, content).ok).toBe(false);
-  });
-
-  it("drops a brief aimed at a query too rarely searched to be worth a day's work", () => {
-    expect(MIN_TARGET_IMPRESSIONS).toBe(25);
-    const rare: ContentFacts = { ...content, sites: [{ ...content.sites[0]!, queriesNearPageOne: [{ query: "best gutter guards florida", avgPosition: 9.7, impressions: 12, clicks: 0 }] }] };
-    expect(hasTarget(rare)).toBe(false);
-    expect(hasTarget(content)).toBe(true);
-    expect(checkBrief({ ...planned, brief: { ...planned.brief, target_keyword: "best gutter guards florida" } }, rare)).toEqual({
-      ok: false,
-      reason: '"best gutter guards florida" had only 12 impressions in 28 days, under the 25 a brief needs, so the brief was dropped.',
-    });
+describe("Content Planner: what it plans from", () => {
+  it("takes the queries shown most often, leaving out the brand, the rare and what already ranks in the top three", () => {
+    const rows = [
+      { query: "gutter guards", position: 1, impressions: 50, clicks: 20 },
+      { query: "discount gutters", position: 49.2, impressions: 47, clicks: 0 },
+      { query: "gutter cleaning tallahassee fl", position: 34.12, impressions: 83, clicks: 0 },
+      { query: "gutter cleaners tallahassee", position: 35.8, impressions: 34, clicks: 0 },
+      { query: "seamless gutters brunswick", position: 70.5, impressions: 9, clicks: 0 },
+      { query: "third place", position: 3, impressions: 500, clicks: 9 },
+      { query: "fourth place", position: 3.1, impressions: 20, clicks: 1 },
+    ];
+    expect(highImpressionQueries(rows, "Discount Gutters")).toEqual([
+      { query: "gutter cleaning tallahassee fl", avgPosition: 34.1, impressions: 83, clicks: 0 },
+      { query: "gutter cleaners tallahassee", avgPosition: 35.8, impressions: 34, clicks: 0 },
+      { query: "fourth place", avgPosition: 3.1, impressions: 20, clicks: 1 },
+    ]);
+    expect(ALREADY_WINNING_POSITION).toBe(3);
   });
 
   it("does not count a search for the business's own name as a topic", () => {
     expect(isBrandQuery("new vision gutters", "New Vision Gutters")).toBe(true);
     expect(isBrandQuery("newvisiongutters tallahassee", "New Vision Gutters")).toBe(true);
     expect(isBrandQuery("commercial gutter repair", "New Vision Gutters")).toBe(false);
-    expect(isBrandQuery("insulation company near me", "Insulation Company")).toBe(true);
     expect(isBrandQuery("abc", "ABC")).toBe(false);
   });
 
-  it("drops a brief for something already planned, waiting or turned down", () => {
-    const again = { ...content, alreadyPlanned: [{ title: "x", targetKeyword: "Crawl space encapsulation Panama City", status: "Turned down" }] };
-    expect(checkBrief(planned, again)).toMatchObject({ ok: false, reason: '"crawl space encapsulation panama city" is already planned, so the brief was dropped.' });
+  it("knows when two queries are the same page", () => {
+    expect(sameTopic("gutter cleaning tallahassee fl", "gutter cleaning tallahassee")).toBe(true);
+    expect(sameTopic("replace gutters", "replace gutter")).toBe(true);
+    expect(sameTopic("gutter cleaning tallahassee", "gutter repair tallahassee")).toBe(false);
+    expect(sameTopic("gutter installation", "gutter installation brunswick")).toBe(true);
+    expect(sameTopic("fl", "gutters")).toBe(false);
   });
 
-  it("does not say to improve a page it cannot name", () => {
-    const c = checkBrief({ ...planned, brief: { ...planned.brief, existing_page: "https://polarinsulation.us/some-page-it-imagined/" } }, content);
-    expect(c.ok && c.brief.existing_page).toBe("");
-    expect(c.ok && c.brief.page_advice).toBe("check_first");
+  it("is told to start from the most impressions, copy keywords from the facts, and that it has not read the site", () => {
+    expect(CONTENT_PLANNER_SYSTEM).toContain("start from the top of the list");
+    expect(CONTENT_PLANNER_SYSTEM).toContain('must be copied exactly from "highImpressionQueries"');
+    expect(CONTENT_PLANNER_SYSTEM).toContain("You have not read the website");
+    expect(CONTENT_PLANNER_SYSTEM).toContain("free estimates or other offers");
+    expect(CONTENT_PLANNER_SYSTEM).toContain("No promise of a ranking");
+    expect(contentPlannerPrompt(content)).toContain('"alreadyPlanned"');
+  });
+});
+
+describe("Content Planner: the plan is held against the facts", () => {
+  it("keeps each option's keyword as the facts spell it, with its real numbers, most impressions first", () => {
+    const options = checkPlan({ ...planned, topics: [...planned.topics].reverse() }, content);
+    expect(options.map((o) => o.target_keyword)).toEqual(["how to remodel gutter", "gutter cleaning tallahassee fl"]);
+    expect(options[0]).toMatchObject({
+      site: "newvisiongutters.com",
+      evidence: { query: "how to remodel gutter", avgPosition: 5.8, impressions: 7930, clicks: 2 },
+      secondary_keywords: ["replace gutters", "replacing gutters"],
+      totalImpressions: 7930 + 206 + 104,
+      existing_page: "https://newvisiongutters.com/how-to-replace-gutter/",
+      page_advice: "improve_existing_page",
+      decision: null,
+    });
+    expect(options[1]).toMatchObject({ totalImpressions: 82 + 39, page_advice: "check_first" });
   });
 
-  it("accepts that nothing is worth writing", () => {
-    expect(checkBrief({ ...planned, worth_writing: false, reason: "Every query is too rare to justify a page." }, content)).toEqual({ ok: false, reason: "Every query is too rare to justify a page." });
+  it("drops a topic whose keyword is not in the data, is already planned, or repeats another option", () => {
+    const plan: ContentPlan = {
+      headline: "x",
+      topics: [
+        topic({ target_keyword: "best gutter company in florida" }),
+        topic({ target_keyword: "gutter leak repair", secondary_keywords: [] }),
+        topic({}),
+        topic({ title: "Replacing gutters", target_keyword: "replace gutters", secondary_keywords: [] }),
+        topic({ title: "Again", target_keyword: "how to remodel gutter" }),
+      ],
+    };
+    expect(checkPlan(plan, content).map((o) => o.target_keyword)).toEqual(["how to remodel gutter"]);
+    expect(checkPlan({ headline: "x", topics: [topic({ title: "  " })] }, content)).toEqual([]);
   });
 
-  it("shows the owner the evidence first, and says nothing is published", () => {
-    const c = checkBrief(planned, content);
-    if (!c.ok) throw new Error("expected a brief");
-    const body = briefText(c.brief, c.evidence, content, c.site);
-    expect(body.startsWith('Why this: "crawl space encapsulation panama city" averaged position 11.4 with 240 impressions and 3 clicks on polarinsulation.us, 2026-11-06 to 2026-12-03.')).toBe(true);
-    expect(body).toContain("What to do: Improve the existing page: https://polarinsulation.us/crawl-space-encapsulation/.");
-    expect(body).toContain("Proposed outline:\n- What crawl space encapsulation is");
+  it("never says to write a new page: it cannot see every page, so the writer checks first", () => {
+    const [o] = checkPlan({ headline: "x", topics: [topic({ page_advice: "new_page", existing_page: "" })] }, content);
+    expect(o!.page_advice).toBe("check_first");
+    expect(CONTENT_PLANNER_SYSTEM).toContain("Never say that a page does not exist");
+  });
+
+  it("only names a page on the site the query was seen on", () => {
+    const two: ContentFacts = { ...content, sites: [...content.sites, { site: "othersite.us", highImpressionQueries: [{ query: "gutter guards apalachicola", avgPosition: 12.9, impressions: 15, clicks: 0 }], topPages: [] }] };
+    const [o] = checkPlan({ headline: "x", topics: [topic({ target_keyword: "gutter guards apalachicola", secondary_keywords: [] })] }, two);
+    expect(o).toMatchObject({ site: "othersite.us", existing_page: "", page_advice: "check_first" });
+  });
+
+  it("does not say to improve a page it cannot name, and offers at most five options", () => {
+    const [o] = checkPlan({ headline: "x", topics: [topic({ existing_page: "https://newvisiongutters.com/a-page-it-imagined/" })] }, content);
+    expect(o).toMatchObject({ existing_page: "", page_advice: "check_first" });
+
+    const many: ContentFacts = { ...content, alreadyPlanned: [], sites: [{ ...content.sites[0]!, highImpressionQueries: Array.from({ length: 9 }, (_, i) => ({ query: `topic number ${i}`, avgPosition: 12, impressions: 100 - i, clicks: 0 })) }] };
+    const nine = { headline: "x", topics: Array.from({ length: 9 }, (_, i) => topic({ title: `T${i}`, target_keyword: `topic number ${i}`, secondary_keywords: [], existing_page: "" })) };
+    expect(checkPlan(nine, many)).toHaveLength(MAX_OPTIONS);
+  });
+
+  it("without Claude it lists the top queries with their numbers, same-topic queries folded together, planned ones left out", () => {
+    const options = ruleContentPlan(content);
+    expect(options.map((o) => [o.target_keyword, o.totalImpressions])).toEqual([
+      ["how to remodel gutter", 7930],
+      ["replace gutters", 206 + 104],
+      ["gutter cleaning tallahassee fl", 82 + 39],
+    ]);
+    expect(options[0]).toMatchObject({ title: "How To Remodel Gutter", page_advice: "check_first", heading_structure: [], why: "The site already averages position 5.8 for this, so a better page can move it up." });
+    expect(options[1]!.why).toBe("The site is shown for this but averages position 63.4, so it needs a stronger page or a new one.");
+    expect(options[1]!.secondary_keywords).toEqual(["replacing gutters"]);
+    expect(ruleContentPlan({ ...content, sites: [{ ...content.sites[0]!, highImpressionQueries: [] }] })).toEqual([]);
+  });
+
+  it("writes the option for the writer with the evidence first, and names the best idea in one line", () => {
+    const options = checkPlan(planned, content);
+    const body = optionText(options[0]!, content.period, "anthropic");
+    expect(body.startsWith('Why this: "how to remodel gutter" was shown 7930 times at average position 5.8, with 2 clicks, on newvisiongutters.com, 2026-11-06 to 2026-12-03.')).toBe(true);
+    expect(body).toContain("What to do: Improve the existing page: https://newvisiongutters.com/how-to-replace-gutter/.");
+    expect(body).toContain("Proposed outline:\n- When gutters need replacing");
     expect(body).toContain("It has not read the site");
-    expect(body).toContain("nothing is published");
+    expect(body).toContain(PLANNER_TASK_MARK);
+    expect(optionText(ruleContentPlan(content)[0]!, content.period, "rules")).toContain("by the built-in rules: the numbers only, no outline");
+    expect(planHeadline("New Vision Gutters", options)).toBe('New Vision Gutters: 2 content ideas, the biggest "how to remodel gutter": 7,930 impressions, position 5.8; with 2 related searches, 8,240 impressions');
+    expect(optionNumbers(ruleContentPlan({ ...content, alreadyPlanned: [{ title: "x", targetKeyword: "replace gutters", status: "Brief" }] })[0]!)).toBe('"how to remodel gutter": 7,930 impressions, position 5.8');
+    expect(planHeadline("X", [])).toBe("X: no content worth planning this week");
   });
 });
 
 describe("Content Planner: one client", () => {
-  const polar = { id: "c2", organizationId: "org1", businessName: "Polar Insulation" };
+  const nvg = { id: "c2", organizationId: "org1", businessName: "New Vision Gutters" };
   beforeEach(() => {
     resetDatabase();
-    db.client.findFirst.mockResolvedValue({ id: "c2", targetServices: ["Crawl space encapsulation"], targetLocations: ["Panama City, FL"], servicePurchased: null });
-    db.gscProperty.findMany.mockResolvedValue([{ id: "p1", siteUrl: "sc-domain:polarinsulation.us", periodEnd: d("2026-12-03T00:00:00Z") }]);
+    db.client.findFirst.mockResolvedValue({ id: "c2", targetServices: [], targetLocations: ["Tallahassee, FL"], servicePurchased: "Local SEO" });
+    db.gscProperty.findMany.mockResolvedValue([{ id: "p1", siteUrl: "sc-domain:newvisiongutters.com", periodEnd: d("2026-12-03T00:00:00Z") }]);
     db.gscMetric.findMany.mockResolvedValue([
-      { propertyId: "p1", dimension: "page", key: "https://polarinsulation.us/", clicks: 30, impressions: 2100, position: 9.1 },
-      { propertyId: "p1", dimension: "page", key: "https://polarinsulation.us/crawl-space-encapsulation/", clicks: 4, impressions: 610, position: 14.2 },
-      { propertyId: "p1", dimension: "query", key: "crawl space encapsulation panama city", clicks: 3, impressions: 240, position: 11.4 },
-      { propertyId: "p1", dimension: "query", key: "crawl space insulation", clicks: 0, impressions: 83, position: 18.2 },
-      { propertyId: "p1", dimension: "query", key: "crawl space vapor barrier panama city", clicks: 0, impressions: 40, position: 31 },
-      { propertyId: "p1", dimension: "query", key: "polar insulation reviews", clicks: 2, impressions: 60, position: 9.5 },
+      { propertyId: "p1", dimension: "page", key: "https://newvisiongutters.com/how-to-replace-gutter/", clicks: 2, impressions: 8400, position: 6.1 },
+      { propertyId: "p1", dimension: "query", key: "how to remodel gutter", clicks: 2, impressions: 7930, position: 5.8 },
+      { propertyId: "p1", dimension: "query", key: "replace gutters", clicks: 0, impressions: 206, position: 63.4 },
+      { propertyId: "p1", dimension: "query", key: "replacing gutters", clicks: 0, impressions: 104, position: 64.6 },
+      { propertyId: "p1", dimension: "query", key: "gutter cleaning tallahassee fl", clicks: 0, impressions: 82, position: 34 },
+      { propertyId: "p1", dimension: "query", key: "gutter cleaning tallahassee", clicks: 0, impressions: 39, position: 33.4 },
+      { propertyId: "p1", dimension: "query", key: "new vision gutters", clicks: 9, impressions: 36, position: 10 },
     ]);
   });
 
-  it("puts a checked brief in Review & Approvals and nothing in the Content Pipeline", async () => {
-    ai.aiStructured.mockResolvedValue({ provider: "anthropic", value: planned, tokensUsed: 5200, costEstimate: 0.004 });
-    const r = await runContentPlanner(polar, { now });
+  it("stores a plan of options from the highest-impression queries and creates nothing else", async () => {
+    ai.aiStructured.mockResolvedValue({ provider: "anthropic", value: planned, tokensUsed: 6100, costEstimate: 0.004 });
+    const r = await runContentPlanner(nvg, { now });
 
-    expect(r).toMatchObject({ ok: true, provider: "anthropic", approvalId: "appr1" });
-    expect(r.headline).toBe('Polar Insulation: write "Crawl Space Encapsulation in Panama City" (position 11.4, 240 impressions for "crawl space encapsulation panama city")');
-    const approval = db.approvalRequest.create.mock.calls[0]![0].data;
-    expect(approval).toMatchObject({ organizationId: "org1", kind: "content", entityType: "Client", entityId: "c2", title: "Content brief → Polar Insulation: Crawl Space Encapsulation in Panama City" });
-    expect(approval.payload).toMatchObject({ source: PLANNER_SOURCE, clientId: "c2", target_keyword: "crawl space encapsulation panama city", site: "polarinsulation.us" });
-    expect(approval.body).toContain("averaged position 11.4 with 240 impressions");
+    expect(r).toMatchObject({ ok: true, provider: "anthropic", options: 2 });
+    expect(r.headline).toBe('New Vision Gutters: 2 content ideas, the biggest "how to remodel gutter": 7,930 impressions, position 5.8; with 2 related searches, 8,240 impressions');
+    const saved = db.agentRun.create.mock.calls[0]![0].data;
+    expect(saved).toMatchObject({ agent: "content_planner", clientId: "c2", period: "2026-11-06..2026-12-03", provider: "anthropic" });
+    expect(saved.output.options.map((o: { target_keyword: string; decision: null }) => [o.target_keyword, o.decision])).toEqual([
+      ["how to remodel gutter", null],
+      ["gutter cleaning tallahassee fl", null],
+    ]);
+    // A plan is only options: no approval, no content item, no task until the owner picks.
+    expect(db.approvalRequest.create).not.toHaveBeenCalled();
     expect(db.contentItem.create).not.toHaveBeenCalled();
-    expect(db.agentRun.create.mock.calls[0]![0].data).toMatchObject({ agent: "content_planner", clientId: "c2", period: "2026-11-06..2026-12-03", provider: "anthropic" });
-    expect(db.agentRun.create.mock.calls[0]![0].data.output).toMatchObject({ approvalId: "appr1" });
-    expect(notify.mock.calls[0]![0]).toMatchObject({ event: "team_report", path: "/approvals" });
-    // The facts Claude was given hold the client's own services and locations, and the 28-day period.
+    expect(db.task.create).not.toHaveBeenCalled();
+    expect(notify.mock.calls[0]![0].body).toContain('1. How to Remodel or Replace Gutters\n   "how to remodel gutter": 7,930 impressions, position 5.8; with 2 related searches, 8,240 impressions');
+    // Claude was given the client's own service and location, and no brand query.
     const sent = JSON.parse(String(ai.aiStructured.mock.calls[0]![1]).split("\n")[1]!) as ContentFacts;
-    expect(sent).toMatchObject({ services: ["Crawl space encapsulation"], locations: ["Panama City, FL"], period: { startDate: "2026-11-06", endDate: "2026-12-03" } });
-    expect(sent.sites[0]!.queriesNearPageOne.map((q) => q.query)).toEqual(["crawl space encapsulation panama city", "crawl space insulation"]);
+    expect(sent).toMatchObject({ services: ["Local SEO"], locations: ["Tallahassee, FL"] });
+    expect(sent.sites[0]!.highImpressionQueries.map((q) => q.query)).toEqual(["how to remodel gutter", "replace gutters", "replacing gutters", "gutter cleaning tallahassee fl", "gutter cleaning tallahassee"]);
   });
 
-  it("writes nothing when the model's keyword is not in the data, and records why", async () => {
-    ai.aiStructured.mockResolvedValue({ provider: "anthropic", value: { ...planned, brief: { ...planned.brief, target_keyword: "insulation near me" } } });
-    const r = await runContentPlanner(polar, { now });
-    expect(r.approvalId).toBeNull();
-    expect(r.skipped).toContain("is not among the queries");
-    expect(db.approvalRequest.create).not.toHaveBeenCalled();
-    expect(notify).not.toHaveBeenCalled();
-    expect(db.agentRun.create.mock.calls[0]![0].data.output.skipped).toContain("so the brief was dropped");
+  it("still makes a plan when Claude is not connected or none of its topics are in the data", async () => {
+    const plain = await runContentPlanner(nvg, { now });
+    expect(plain).toMatchObject({ provider: "rules", options: 3 });
+    expect(db.agentRun.create.mock.calls[0]![0].data.output.options[0]).toMatchObject({ target_keyword: "how to remodel gutter", totalImpressions: 7930 });
+
+    ai.aiStructured.mockResolvedValue({ provider: "anthropic", value: { headline: "x", topics: [topic({ target_keyword: "gutters near me" })] }, tokensUsed: 5000, costEstimate: 0.003 });
+    const invented = await runContentPlanner(nvg, { now });
+    expect(invented).toMatchObject({ provider: "rules", options: 3 });
+    expect(db.agentRun.create.mock.calls[1]![0].data).toMatchObject({ provider: "rules", tokensUsed: 5000 });
   });
 
-  it("writes no brief without Claude, without a query close to page one, or while two briefs still wait", async () => {
-    expect((await runContentPlanner(polar, { now })).skipped).toContain("needs Claude");
-    expect(db.approvalRequest.create).not.toHaveBeenCalled();
-
-    db.approvalRequest.count.mockResolvedValue(MAX_WAITING_BRIEFS);
-    const waiting = await runContentPlanner(polar, { now });
-    expect(waiting.headline).toBe("Polar Insulation: 2 content briefs are still waiting for your yes or no");
-    expect(ai.aiStructured).toHaveBeenCalledTimes(1);
-
-    db.gscMetric.findMany.mockResolvedValue([{ propertyId: "p1", dimension: "query", key: "polar insulation", clicks: 20, impressions: 60, position: 1.2 }]);
-    expect((await runContentPlanner(polar, { now })).headline).toBe("Polar Insulation: no query is close to page one yet");
-
+  it("says why there is no plan: no search data, or no query seen often enough", async () => {
+    db.gscMetric.findMany.mockResolvedValue([{ propertyId: "p1", dimension: "query", key: "gutters", clicks: 0, impressions: 6, position: 40 }]);
+    expect((await runContentPlanner(nvg, { now })).headline).toBe("New Vision Gutters: no query has enough impressions yet");
     db.gscProperty.findMany.mockResolvedValue([]);
-    expect((await runContentPlanner(polar, { now })).skipped).toContain("No synced Search Console property");
-    expect(ai.aiStructured).toHaveBeenCalledTimes(1);
+    expect((await runContentPlanner(nvg, { now })).skipped).toContain("No synced Search Console property");
+    expect(ai.aiStructured).not.toHaveBeenCalled();
   });
 
-  it("counts a brief that is waiting or was turned down as already planned", async () => {
-    db.approvalRequest.findMany.mockResolvedValue([{ status: "REJECTED", payload: { source: PLANNER_SOURCE, title: "Crawl space page", target_keyword: "crawl space encapsulation panama city" } }]);
-    ai.aiStructured.mockResolvedValue({ provider: "anthropic", value: planned });
-    const r = await runContentPlanner(polar, { now });
-    expect(r.skipped).toContain("is already planned");
-    const sent = JSON.parse(String(ai.aiStructured.mock.calls[0]![1]).split("\n")[1]!) as ContentFacts;
-    expect(sent.alreadyPlanned).toEqual([{ title: "Crawl space page", targetKeyword: "crawl space encapsulation panama city", status: "Turned down" }]);
+  it("does not offer again what is in the pipeline or what the owner turned down", async () => {
+    db.contentItem.findMany.mockResolvedValue([{ title: "Gutter remodel", targetKeyword: "how to remodel gutter", status: "Draft" }]);
+    db.agentRun.findMany.mockResolvedValue([{ output: { options: [{ title: "Cleaning", target_keyword: "gutter cleaning tallahassee fl", decision: "dismissed" }, { title: "Open", target_keyword: "replace gutters", decision: null }] } }]);
+    const r = await runContentPlanner(nvg, { now });
+    expect(r).toMatchObject({ provider: "rules", options: 1 });
+    expect(db.agentRun.create.mock.calls[0]![0].data.output.options.map((o: { target_keyword: string }) => o.target_keyword)).toEqual(["replace gutters"]);
+  });
+});
+
+describe("Content Planner: the owner's choice on an option", () => {
+  const options = () => checkPlan(planned, content);
+  beforeEach(() => {
+    resetDatabase();
+    db.agentRun.findFirst.mockResolvedValue({ id: "run9", clientId: "c2", provider: "anthropic", output: { options: options(), period: content.period } });
+    db.agentRun.update.mockResolvedValue({});
+    db.client.findFirst.mockResolvedValue({ id: "c2", targetLocations: ["Tallahassee, FL"] });
   });
 
-  it("a yes puts the brief in the Content Pipeline at the Brief stage; other approvals are not touched", async () => {
-    const payload = { ...planned.brief, target_keyword: "crawl space encapsulation panama city", source: PLANNER_SOURCE, clientId: "c2" };
-    const outcome = await acceptPlannedBrief({ id: "appr1", organizationId: "org1", kind: "content", payload });
-    expect(outcome).toBe("Approved — the brief is in the Content Pipeline, ready to be written. Nothing was published");
-    expect(db.contentItem.create.mock.calls[0]![0].data).toMatchObject({
-      organizationId: "org1",
-      clientId: "c2",
-      title: "Crawl Space Encapsulation in Panama City",
-      targetKeyword: "crawl space encapsulation panama city",
-      status: "Brief",
-      location: "Panama City, FL",
-    });
-    expect(db.client.findFirst.mock.calls.at(-1)![0].where).toEqual({ id: "c2", organizationId: "org1" });
+  it('"Write this" puts the idea in the Content Pipeline with a writing task, and marks the option', async () => {
+    const r = await decidePlanOption("org1", "run9", 0, "add", "user1");
+    expect(r).toEqual({ ok: true, message: '"How to Remodel or Replace Gutters" is in the Content Pipeline and has a writing task in Delivery.' });
+    expect(db.contentItem.create.mock.calls[0]![0].data).toMatchObject({ organizationId: "org1", clientId: "c2", title: "How to Remodel or Replace Gutters", targetKeyword: "how to remodel gutter", status: "Brief", location: "Tallahassee, FL" });
+    const task = db.task.create.mock.calls[0]![0].data;
+    expect(task).toMatchObject({ clientId: "c2", title: "Write: How to Remodel or Replace Gutters", serviceType: "Content", priority: "Medium" });
+    expect(task.description).toContain("was shown 7930 times at average position 5.8");
+    expect(db.agentRun.update.mock.calls[0]![0].data.output.options.map((o: { decision: string | null }) => o.decision)).toEqual(["added", null]);
+    expect(db.agentRun.findFirst.mock.calls[0]![0].where).toEqual({ id: "run9", organizationId: "org1", agent: "content_planner" });
+  });
 
+  it('"Not this" only records the choice, so the idea is not offered again', async () => {
+    const r = await decidePlanOption("org1", "run9", 1, "dismiss", "user1");
+    expect(r.message).toBe('"Gutter Cleaning in Tallahassee" will not be offered again.');
+    expect(db.contentItem.create).not.toHaveBeenCalled();
+    expect(db.task.create).not.toHaveBeenCalled();
+    expect(db.agentRun.update.mock.calls[0]![0].data.output.options.map((o: { decision: string | null }) => o.decision)).toEqual([null, "dismissed"]);
+  });
+
+  it("an option is decided once, and a missing one is refused", async () => {
+    const decided = options();
+    decided[0]!.decision = "added";
+    db.agentRun.findFirst.mockResolvedValue({ id: "run9", clientId: "c2", provider: "anthropic", output: { options: decided } });
+    expect(await decidePlanOption("org1", "run9", 0, "add")).toEqual({ ok: false, message: "That option is already in the Content Pipeline." });
+    expect(await decidePlanOption("org1", "run9", 7, "add")).toMatchObject({ ok: false });
+    db.agentRun.findFirst.mockResolvedValue(null);
+    expect(await decidePlanOption("org1", "someone-elses-run", 0, "add")).toMatchObject({ ok: false });
+    expect(db.contentItem.create).not.toHaveBeenCalled();
+  });
+
+  it("an approval the first version asked for still becomes a pipeline item on a yes; other approvals are not touched", async () => {
+    const payload = { title: "Crawl Space Encapsulation", target_keyword: "crawl space encapsulation panama city", source: PLANNER_SOURCE, clientId: "c2" };
+    expect(await acceptPlannedBrief({ id: "appr1", organizationId: "org1", kind: "content", payload })).toContain("in the Content Pipeline");
+    expect(db.contentItem.create.mock.calls[0]![0].data).toMatchObject({ clientId: "c2", targetKeyword: "crawl space encapsulation panama city", status: "Brief" });
     expect(await acceptPlannedBrief({ id: "a2", organizationId: "org1", kind: "content", payload: { title: "Written by a person" } })).toBeNull();
     expect(await acceptPlannedBrief({ id: "a3", organizationId: "org1", kind: "custom", payload })).toBeNull();
     expect(db.contentItem.create).toHaveBeenCalledTimes(1);
+  });
+});
+
+/* ------------------------------------------------------------------ Task Checker */
+
+describe("Task Checker: what it does with a task", () => {
+  const at = (iso: string) => d(iso);
+  const issue = (over: Partial<LinkedIssue>): LinkedIssue => ({ status: "RESOLVED", resolvedAt: at("2026-12-05T10:00:00Z"), lastSeenAt: at("2026-12-05T09:00:00Z"), checkStatus: "ok", lastCheckAt: at("2026-12-07T04:00:00Z"), ...over });
+  const task = (status: string, updated = "2026-12-01T00:00:00Z") => ({ status, updatedAt: at(updated) });
+
+  it("leaves alone a task that did not come from a check", () => {
+    expect(taskVerdict(task("QA"), [], now)).toBe("not_checkable");
+  });
+
+  it("closes a task once every issue behind it has recovered and stayed recovered two hours", () => {
+    expect(CLOSE_AFTER_HOURS).toBe(2);
+    expect(taskVerdict(task("QA"), [issue({})], now)).toBe("close");
+    expect(taskVerdict(task("Backlog"), [issue({}), issue({})], now)).toBe("close");
+    expect(taskVerdict(task("QA"), [issue({ resolvedAt: at("2026-12-07T07:30:00Z") })], now)).toBe("wait");
+    expect(taskVerdict(task("QA"), [issue({}), issue({ status: "OPEN", resolvedAt: null })], now)).toBe("wait");
+    // The issue recovered, but the check has failed again since: not done.
+    expect(taskVerdict(task("QA"), [issue({ checkStatus: "fail" })], now)).toBe("wait");
+  });
+
+  it("opens a task again when it was marked done and the check failed after that", () => {
+    const open = issue({ status: "OPEN", resolvedAt: null, lastSeenAt: at("2026-12-06T22:15:00Z"), checkStatus: "fail", lastCheckAt: at("2026-12-06T22:15:00Z") });
+    expect(taskVerdict(task("Completed", "2026-12-06T12:00:00Z"), [open], now)).toBe("reopen");
+  });
+
+  it("runs the check when a task was marked done and no check has run since, then waits for the result", () => {
+    const open = issue({ status: "OPEN", resolvedAt: null, lastSeenAt: at("2026-12-05T22:15:00Z"), checkStatus: "fail", lastCheckAt: at("2026-12-05T22:15:00Z") });
+    expect(taskVerdict(task("Completed", "2026-12-06T12:00:00Z"), [open], now)).toBe("check_now");
+    expect(taskVerdict(task("Completed", "2026-12-05T12:00:00Z"), [{ ...open, lastSeenAt: at("2026-12-05T09:00:00Z"), checkStatus: "unknown" }], now)).toBe("wait");
+    expect(taskVerdict(task("Completed"), [issue({})], now)).toBe("wait");
+  });
+
+  it("says what it did in one line", () => {
+    expect(checkerHeadline({ closed: ["a", "b"], reopened: [], confirmed: [] })).toBe("Closed 2 tasks whose checks pass");
+    expect(checkerHeadline({ closed: ["a"], reopened: ["b"], confirmed: ["c"] })).toBe("1 task was marked done but the check still fails; closed 1 task whose checks pass; confirmed 1 task by a fresh check");
+  });
+});
+
+describe("Task Checker: one pass", () => {
+  const monitor = { id: "m1", name: "Big Bend Gutters — Security headers", lastStatus: "ok", lastCheckAt: d("2026-12-07T04:00:00Z") };
+  const linked = (taskId: string, over: Record<string, unknown> = {}) => ({ id: `inc-${taskId}`, taskId, status: "RESOLVED", resolvedAt: d("2026-12-05T10:00:00Z"), lastSeenAt: d("2026-12-05T09:00:00Z"), title: "Big Bend Gutters — Security headers: Missing HSTS", monitorId: "m1", monitor, ...over });
+  const row = (id: string, status: string, updated = "2026-12-01T00:00:00Z") => ({ id, title: `Investigate: ${id}`, status, updatedAt: d(updated), description: "Automated incident.", client: { businessName: "Big Bend Gutters" } });
+
+  beforeEach(() => {
+    resetDatabase();
+    db.task.updateMany.mockResolvedValue({ count: 1 });
+    checks.runMonitorCheck.mockReset();
+    checks.recordCheckResult.mockReset().mockResolvedValue({});
+  });
+
+  it("closes the tasks whose checks pass, with a note, and tells the owner once", async () => {
+    db.incident.findMany.mockResolvedValueOnce([{ taskId: "t1" }, { taskId: "t2" }]).mockResolvedValueOnce([linked("t1"), linked("t2", { status: "OPEN", resolvedAt: null })]);
+    db.task.findMany.mockResolvedValue([row("t1", "QA"), row("t2", "Backlog")]);
+
+    const r = await runTaskChecker("org1", { now });
+
+    expect(r).toEqual({ closed: ["Investigate: t1 (Big Bend Gutters)"], reopened: [], confirmed: [] });
+    const update = db.task.updateMany.mock.calls[0]![0];
+    expect(update.where).toEqual({ id: "t1", status: { not: "Completed" } });
+    expect(update.data.status).toBe("Completed");
+    expect(update.data.description).toBe(`Automated incident.\n\n${CHECKER_MARK} (2026-12-07): closed automatically. The check has passed since 2026-12-05.`);
+    expect(checks.runMonitorCheck).not.toHaveBeenCalled();
+    expect(db.agentRun.create.mock.calls[0]![0].data).toMatchObject({ agent: "task_checker", provider: "rules", headline: "Closed 1 task whose checks pass" });
+    expect(notify.mock.calls[0]![0]).toMatchObject({ event: "team_report", severity: "info", path: "/delivery" });
+  });
+
+  it("opens a task again, and warns, when it was marked done but its check failed afterwards", async () => {
+    db.incident.findMany.mockResolvedValueOnce([{ taskId: "t3" }]).mockResolvedValueOnce([linked("t3", { status: "OPEN", resolvedAt: null, lastSeenAt: d("2026-12-06T22:15:00Z"), monitor: { ...monitor, lastStatus: "fail" } })]);
+    db.task.findMany.mockResolvedValue([row("t3", "Completed", "2026-12-06T12:00:00Z")]);
+
+    const r = await runTaskChecker("org1", { now });
+
+    expect(r.reopened).toEqual(["Investigate: t3 (Big Bend Gutters)"]);
+    const update = db.task.update.mock.calls[0]![0];
+    expect(update.data.status).toBe("InProgress");
+    expect(update.data.description).toContain("opened again. It was marked done, but the check failed again on 2026-12-06: Big Bend Gutters — Security headers: Missing HSTS");
+    expect(notify.mock.calls[0]![0]).toMatchObject({ severity: "warning" });
+    expect(notify.mock.calls[0]![0].body).toContain("Marked done but the check still fails, so opened again:");
+  });
+
+  it("runs the check for a task marked done since the last check: a pass confirms it, a fail opens it again, and only one check is run per pass", async () => {
+    const stale = { ...monitor, lastStatus: "fail", lastCheckAt: d("2026-12-05T22:15:00Z") };
+    const open = (id: string) => linked(id, { status: "OPEN", resolvedAt: null, lastSeenAt: d("2026-12-05T22:15:00Z"), monitor: stale });
+    db.incident.findMany.mockResolvedValueOnce([{ taskId: "t4" }, { taskId: "t5" }]).mockResolvedValueOnce([open("t4"), open("t5")]);
+    db.task.findMany.mockResolvedValue([row("t4", "Completed", "2026-12-06T12:00:00Z"), row("t5", "Completed", "2026-12-06T12:00:00Z")]);
+    checks.runMonitorCheck.mockResolvedValue({ status: "ok", detail: "All headers present" });
+
+    const passed = await runTaskChecker("org1", { now });
+    expect(passed.confirmed).toEqual(["Investigate: t4 (Big Bend Gutters)"]);
+    expect(checks.runMonitorCheck).toHaveBeenCalledTimes(1);
+    expect(checks.recordCheckResult).toHaveBeenCalledWith(stale, { status: "ok", detail: "All headers present" }, { trigger: "manual" });
+
+    db.incident.findMany.mockResolvedValueOnce([{ taskId: "t4" }]).mockResolvedValueOnce([open("t4")]);
+    db.task.findMany.mockResolvedValue([row("t4", "Completed", "2026-12-06T12:00:00Z")]);
+    checks.runMonitorCheck.mockResolvedValue({ status: "fail", detail: "Missing HSTS" });
+    const failed = await runTaskChecker("org1", { now });
+    expect(failed.reopened).toEqual(["Investigate: t4 (Big Bend Gutters)"]);
+    expect(db.task.update.mock.calls.at(-1)![0].data.description).toContain("the check still fails: Missing HSTS");
+  });
+
+  it("does nothing, and says nothing, when no task needs it", async () => {
+    db.incident.findMany.mockResolvedValueOnce([]);
+    expect(await runTaskChecker("org1", { now })).toEqual({ closed: [], reopened: [], confirmed: [] });
+    db.incident.findMany.mockResolvedValueOnce([{ taskId: "t6" }]).mockResolvedValueOnce([linked("t6", { status: "OPEN", resolvedAt: null })]);
+    db.task.findMany.mockResolvedValue([row("t6", "Backlog")]);
+    await runTaskChecker("org1", { now });
+    expect(db.agentRun.create).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+describe("Task Checker: the owner's options on one task", () => {
+  const monitor = { id: "m1", name: "Security headers", lastStatus: "fail", lastCheckAt: d("2026-12-06T22:15:00Z") };
+  const openIssue = { id: "inc1", taskId: "t1", status: "OPEN", resolvedAt: null, lastSeenAt: d("2026-12-06T22:15:00Z"), title: "Security headers: Missing HSTS", monitorId: "m1", monitor };
+  const row = (status: string) => ({ id: "t1", title: "Investigate: Security headers", status, updatedAt: d("2026-12-01T00:00:00Z"), description: null, client: { businessName: "Big Bend Gutters" } });
+
+  beforeEach(() => {
+    resetDatabase();
+    checks.runMonitorCheck.mockReset();
+    checks.recordCheckResult.mockReset().mockResolvedValue({});
+    db.task.findFirst.mockResolvedValue(row("Backlog"));
+    db.incident.findMany.mockResolvedValue([openIssue]);
+    db.incident.count.mockResolvedValue(0);
+  });
+
+  it('"Mark done" on a task from a check runs the check: a fail leaves the task open and says what the check saw', async () => {
+    checks.runMonitorCheck.mockResolvedValue({ status: "fail", detail: "Missing HSTS; Missing X-Frame-Options" });
+    const r = await settleTask("org1", "t1", "done", "user1", now);
+    expect(r).toEqual({ outcome: "failed", message: "Not done yet. The check still fails: Missing HSTS; Missing X-Frame-Options" });
+    expect(db.task.update).not.toHaveBeenCalled();
+  });
+
+  it("a pass closes the task, with the check as the reason", async () => {
+    checks.runMonitorCheck.mockResolvedValue({ status: "ok", detail: "All headers present" });
+    const r = await settleTask("org1", "t1", "check", "user1", now);
+    expect(r).toEqual({ outcome: "passed", message: 'The check passes now, so "Investigate: Security headers" is closed.' });
+    expect(db.task.update.mock.calls[0]![0].data).toMatchObject({ status: "Completed" });
+    expect(db.task.update.mock.calls[0]![0].data.description).toContain("closed. The check was run and passed.");
+    expect(checks.recordCheckResult).toHaveBeenCalledTimes(1);
+
+    db.incident.count.mockResolvedValue(1);
+    expect((await settleTask("org1", "t1", "check", "user1", now)).message).toContain("1 other issue is still open");
+  });
+
+  it("a check that could not be run changes nothing", async () => {
+    checks.runMonitorCheck.mockResolvedValue({ status: "unknown" });
+    expect(await settleTask("org1", "t1", "done", "user1", now)).toMatchObject({ outcome: "unknown" });
+    expect(db.task.update).not.toHaveBeenCalled();
+  });
+
+  it("a task with no check behind it is closed on the owner's word, and cannot be checked by machine", async () => {
+    db.incident.findMany.mockResolvedValue([]);
+    expect(await settleTask("org1", "t1", "check", "user1", now)).toMatchObject({ outcome: "no_check" });
+    expect(db.task.update).not.toHaveBeenCalled();
+    expect(await settleTask("org1", "t1", "done", "user1", now)).toEqual({ outcome: "done", message: '"Investigate: Security headers" is marked done.' });
+    expect(db.task.update.mock.calls[0]![0].data).toEqual({ status: "Completed" });
+    expect(checks.runMonitorCheck).not.toHaveBeenCalled();
+  });
+
+  it("only reaches a task of the caller's own organization", async () => {
+    db.task.findFirst.mockResolvedValue(null);
+    expect(await settleTask("org1", "t-other", "done", "user1", now)).toMatchObject({ outcome: "not_found" });
+    expect(db.task.findFirst.mock.calls[0]![0].where).toEqual({ id: "t-other", organizationId: "org1" });
   });
 });
 
@@ -661,7 +896,9 @@ describe("the daily brief: which of the other agents' work it is told", () => {
     expect(worthBriefing("client_health", { level: "watch" })).toBe(true);
     expect(worthBriefing("client_health", { level: "risk" })).toBe(true);
     expect(worthBriefing("content_planner", { skipped: "nothing" })).toBe(false);
-    expect(worthBriefing("content_planner", { approvalId: "appr1" })).toBe(true);
+    expect(worthBriefing("content_planner", { options: [] })).toBe(false);
+    expect(worthBriefing("content_planner", { options: [{ title: "x" }] })).toBe(true);
+    expect(worthBriefing("task_checker", { closed: ["a"] })).toBe(true);
     expect(worthBriefing("seo_analyst", {})).toBe(false);
   });
 });

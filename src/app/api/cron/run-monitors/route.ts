@@ -22,7 +22,7 @@ const UPTIME_RECHECK_PAUSE_MS = 20_000;
  * host. The same tick fires the time-based workflow trigger "report due" and
  * sends the daily site report, and from the 3rd of the month drafts last
  * month's client reports, one per tick. The AI team works here too (the daily
- * brief, weekly client work, notes on open website issues), one piece per tick.
+ * brief, weekly client work, notes on open website issues, checking tasks), a few pieces per tick.
  */
 export async function GET(req: Request) {
   const secret = process.env.CRON_SECRET;
@@ -108,6 +108,7 @@ export async function GET(req: Request) {
     teamIssueNotes: team.issueNotes,
     teamHealthChecks: team.healthChecks,
     teamContentPlans: team.contentPlans,
+    teamTasksChecked: team.tasksChecked,
     reportsDrafted: drafts.drafted,
     uptimeRechecked: rechecked,
     reportDueFired: reportDue.fired,

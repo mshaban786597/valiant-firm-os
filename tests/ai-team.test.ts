@@ -14,6 +14,7 @@ const daily = vi.hoisted(() => ({ runTeamLead: vi.fn(), runAccountManager: vi.fn
 const technician = vi.hoisted(() => ({ nextIncidentForTechnician: vi.fn(), runSiteTechnician: vi.fn(), incidentPeriod: (id: string) => `incident:${id}` }));
 const healthRun = vi.hoisted(() => ({ runClientHealth: vi.fn() }));
 const planner = vi.hoisted(() => ({ runContentPlanner: vi.fn() }));
+const checker = vi.hoisted(() => ({ runTaskChecker: vi.fn() }));
 
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
 vi.mock("@/lib/ai/llm-json", () => ai);
@@ -23,12 +24,13 @@ vi.mock("@/lib/team/daily", () => daily);
 vi.mock("@/lib/team/site-technician", () => technician);
 vi.mock("@/lib/team/client-health-run", () => healthRun);
 vi.mock("@/lib/team/content-planner", () => planner);
+vi.mock("@/lib/team/task-check", () => checker);
 
 import { MAX_BRIEF_LINES, bigChange, briefMessage, briefPrompt, ruleBrief, stuckCountsForBrief, stuckForBrief, tidyBrief, type BriefFacts } from "@/lib/team/brief";
 import { TEAM, teamAgent } from "@/lib/team/roster";
 import { MAX_ACTIONS, ruleSeoAnalysis, seoAnalysisSchema, seoAnalystPrompt, tidyAnalysis, type SeoFacts } from "@/lib/team/seo-analysis";
 import { ANALYST_TASK_MARK, MAX_OPEN_ANALYST_TASKS, actionsToCreate, runSeoAnalyst } from "@/lib/team/seo-analyst";
-import { ANALYST_EVERY_DAYS, EMPTY_TICK, dailyDue, nextAnalystClient, runTeamTick, tickLine } from "@/lib/team/tick";
+import { ANALYST_EVERY_DAYS, EMPTY_TICK, TICK_MAX_PIECES, dailyDue, nextAnalystClient, runTeamTick, tickLine } from "@/lib/team/tick";
 import { KIND_LABEL, reviewWork } from "@/lib/team/work-review";
 
 const d = (iso: string) => new Date(iso);
@@ -66,8 +68,8 @@ const facts: SeoFacts = {
 };
 
 describe("the team", () => {
-  it("has eight scheduled agents and the Assistant, each saying when it works, how it decides and what still needs a person", () => {
-    expect(TEAM.map((a) => a.id)).toEqual(["seo_analyst", "team_lead", "account_manager", "report_writer", "sales_agent", "site_technician", "content_planner", "client_health", "assistant"]);
+  it("has nine scheduled agents and the Assistant, each saying when it works, how it decides and what still needs a person", () => {
+    expect(TEAM.map((a) => a.id)).toEqual(["seo_analyst", "team_lead", "account_manager", "report_writer", "sales_agent", "site_technician", "content_planner", "client_health", "task_checker", "assistant"]);
     for (const a of TEAM) {
       expect(a.schedule.length).toBeGreaterThan(10);
       expect(a.how.length).toBeGreaterThan(10);
@@ -396,6 +398,8 @@ describe("the team's schedule", () => {
   });
 });
 
+const ONE = { maxPieces: 1 };
+
 describe("the team's share of a scheduler tick", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -415,6 +419,7 @@ describe("the team's share of a scheduler tick", () => {
     technician.runSiteTechnician.mockReset().mockResolvedValue({});
     healthRun.runClientHealth.mockReset().mockResolvedValue({});
     planner.runContentPlanner.mockReset().mockResolvedValue({});
+    checker.runTaskChecker.mockReset().mockResolvedValue({ closed: [], reopened: [], confirmed: [] });
   });
 
   const briefDone = () => db.agentRun.findFirst.mockResolvedValue({ createdAt: d("2026-12-06T04:00:05Z") });
@@ -423,68 +428,102 @@ describe("the team's share of a scheduler tick", () => {
   it("a critical website issue gets its note before the weekly work", async () => {
     briefDone();
     technician.nextIncidentForTechnician.mockImplementation(async (_org: string, o: { criticalOnly?: boolean }) => (o.criticalOnly ? "inc-critical" : "inc-other"));
-    expect(await runTeamTick(now)).toEqual({ ...EMPTY_TICK, issueNotes: 1 });
+    expect(await runTeamTick(now, ONE)).toEqual({ ...EMPTY_TICK, issueNotes: 1 });
     expect(technician.runSiteTechnician).toHaveBeenCalledWith("org1", "inc-critical", { now });
     expect(factsMod.gatherSeoFacts).not.toHaveBeenCalled();
   });
 
-  it("any other open issue waits for the analyst and the health check, then gets its note before content", async () => {
+  it("any other open issue gets its note only after the weekly work for every client", async () => {
     briefDone();
     technician.nextIncidentForTechnician.mockImplementation(async (_org: string, o: { criticalOnly?: boolean }) => (o.criticalOnly ? null : "inc-other"));
-    expect(await runTeamTick(now)).toEqual({ ...EMPTY_TICK, analysed: 1 });
+    expect(await runTeamTick(now, ONE)).toEqual({ ...EMPTY_TICK, analysed: 1 });
     doneThisWeek("seo_analyst");
-    expect(await runTeamTick(now)).toEqual({ ...EMPTY_TICK, healthChecks: 1 });
+    expect(await runTeamTick(now, ONE)).toEqual({ ...EMPTY_TICK, healthChecks: 1 });
+    doneThisWeek("seo_analyst", "client_health");
+    expect(await runTeamTick(now, ONE)).toEqual({ ...EMPTY_TICK, contentPlans: 1 });
     expect(technician.runSiteTechnician).not.toHaveBeenCalled();
 
-    doneThisWeek("seo_analyst", "client_health");
-    expect(await runTeamTick(now)).toEqual({ ...EMPTY_TICK, issueNotes: 1 });
+    doneThisWeek("seo_analyst", "client_health", "content_planner");
+    expect(await runTeamTick(now, ONE)).toEqual({ ...EMPTY_TICK, issueNotes: 1 });
     expect(technician.runSiteTechnician).toHaveBeenCalledWith("org1", "inc-other", { now });
-    expect(planner.runContentPlanner).not.toHaveBeenCalled();
   });
 
-  it("with no issue waiting it checks one client's health, and plans content only after that", async () => {
+  it("does several pieces of work in one tick, up to the most a tick may do, so a backlog clears quickly", async () => {
+    briefDone();
+    doneThisWeek("seo_analyst", "client_health", "content_planner");
+    technician.nextIncidentForTechnician.mockImplementation(async (_org: string, o: { criticalOnly?: boolean }) => (o.criticalOnly ? null : "inc-next"));
+    expect(await runTeamTick(now)).toEqual({ ...EMPTY_TICK, issueNotes: TICK_MAX_PIECES });
+    expect(TICK_MAX_PIECES).toBe(4);
+    technician.runSiteTechnician.mockClear();
+    expect(await runTeamTick(now, { budgetMs: 0 })).toEqual(EMPTY_TICK);
+    expect(technician.runSiteTechnician).not.toHaveBeenCalled();
+  });
+
+  it("checks the tasks first on every tick, and counts what the Task Checker closed or reopened", async () => {
+    briefDone();
+    doneThisWeek("seo_analyst", "client_health", "content_planner");
+    checker.runTaskChecker.mockResolvedValue({ closed: ["a", "b"], reopened: ["c"], confirmed: [] });
+    expect(await runTeamTick(now, ONE)).toEqual({ ...EMPTY_TICK, tasksChecked: 3 });
+    expect(checker.runTaskChecker).toHaveBeenCalledWith("org1", { now });
+
+    checker.runTaskChecker.mockRejectedValue(new Error("db down"));
+    expect(await runTeamTick(now, ONE)).toEqual(EMPTY_TICK);
+    expect(db.agentRun.create.mock.calls[0]![0].data).toMatchObject({ agent: "task_checker", status: "failed", error: "db down" });
+  });
+
+  it("the owner's Run the team now works on one organization and leaves the brief to its own button", async () => {
+    db.agentRun.findFirst.mockResolvedValue(null);
+    expect(await runTeamTick(now, { organizationId: "org7", skipBrief: true, maxPieces: 1 })).toEqual({ ...EMPTY_TICK, analysed: 1 });
+    expect(db.organization.findMany).not.toHaveBeenCalled();
+    expect(daily.runAccountManager).not.toHaveBeenCalled();
+    expect(checker.runTaskChecker).toHaveBeenCalledWith("org7", { now });
+  });
+
+  it("after the analyst it checks one client's health, and plans content only after that", async () => {
     briefDone();
     doneThisWeek("seo_analyst");
-    expect(await runTeamTick(now)).toEqual({ ...EMPTY_TICK, healthChecks: 1 });
+    expect(await runTeamTick(now, ONE)).toEqual({ ...EMPTY_TICK, healthChecks: 1 });
     expect(healthRun.runClientHealth).toHaveBeenCalledWith({ id: "c1", organizationId: "org1", businessName: "Polar Insulation" }, { now });
     expect(planner.runContentPlanner).not.toHaveBeenCalled();
 
     doneThisWeek("seo_analyst", "client_health");
-    expect(await runTeamTick(now)).toEqual({ ...EMPTY_TICK, contentPlans: 1 });
+    expect(await runTeamTick(now, ONE)).toEqual({ ...EMPTY_TICK, contentPlans: 1 });
     expect(planner.runContentPlanner).toHaveBeenCalledTimes(1);
 
     doneThisWeek("seo_analyst", "client_health", "content_planner");
-    expect(await runTeamTick(now)).toEqual(EMPTY_TICK);
+    expect(await runTeamTick(now, ONE)).toEqual(EMPTY_TICK);
   });
 
   it("a note, a health check or a content plan that fails is recorded as failed", async () => {
     briefDone();
     doneThisWeek("seo_analyst");
     healthRun.runClientHealth.mockRejectedValue(new Error("db down"));
-    expect(await runTeamTick(now)).toEqual(EMPTY_TICK);
+    expect(await runTeamTick(now, ONE)).toEqual(EMPTY_TICK);
     expect(db.agentRun.create.mock.calls[0]![0].data).toMatchObject({ agent: "client_health", clientId: "c1", status: "failed", error: "db down" });
 
     doneThisWeek("seo_analyst", "client_health");
+    planner.runContentPlanner.mockRejectedValue(new Error("no reply"));
+    expect(await runTeamTick(now, ONE)).toEqual(EMPTY_TICK);
+    expect(db.agentRun.create.mock.calls[1]![0].data).toMatchObject({ agent: "content_planner", clientId: "c1", status: "failed", error: "no reply" });
+
+    doneThisWeek("seo_analyst", "client_health", "content_planner");
     technician.nextIncidentForTechnician.mockImplementation(async (_org: string, o: { criticalOnly?: boolean }) => (o.criticalOnly ? null : "inc-9"));
     technician.runSiteTechnician.mockRejectedValue(new Error("timeout"));
-    expect(await runTeamTick(now)).toEqual(EMPTY_TICK);
-    expect(db.agentRun.create.mock.calls[1]![0].data).toMatchObject({ agent: "site_technician", period: "incident:inc-9", status: "failed", error: "timeout" });
-
-    technician.nextIncidentForTechnician.mockResolvedValue(null);
-    planner.runContentPlanner.mockRejectedValue(new Error("no reply"));
-    expect(await runTeamTick(now)).toEqual(EMPTY_TICK);
-    expect(db.agentRun.create.mock.calls[2]![0].data).toMatchObject({ agent: "content_planner", clientId: "c1", status: "failed", error: "no reply" });
+    expect(await runTeamTick(now, ONE)).toEqual(EMPTY_TICK);
+    expect(db.agentRun.create.mock.calls[2]![0].data).toMatchObject({ agent: "site_technician", period: "incident:inc-9", status: "failed", error: "timeout" });
   });
 
   it("writes one log line for what it did, and none for a tick with nothing to do", () => {
     expect(tickLine(EMPTY_TICK)).toBeNull();
     expect(tickLine({ ...EMPTY_TICK, briefSent: 1 })).toBe("AI team: 1 daily brief");
-    expect(tickLine({ ...EMPTY_TICK, issueNotes: 1, healthChecks: 1, contentPlans: 1, analysed: 1 })).toBe("AI team: 1 client analysed, 1 website issue note, 1 client health check, 1 content plan");
+    expect(tickLine({ ...EMPTY_TICK, issueNotes: 3, healthChecks: 1, contentPlans: 2, analysed: 1, tasksChecked: 12 })).toBe(
+      "AI team: 1 client analysed, 1 client health check, 2 content plans, 3 website issue notes, 12 tasks checked",
+    );
   });
 
   it("in the morning it writes the brief and leaves the analyst for the next tick", async () => {
     db.agentRun.findFirst.mockResolvedValue(null);
-    expect(await runTeamTick(now)).toEqual({ ...EMPTY_TICK, briefSent: 1 });
+    expect(await runTeamTick(now, ONE)).toEqual({ ...EMPTY_TICK, briefSent: 1 });
     expect(daily.runTeamLead).toHaveBeenCalledTimes(1);
     expect(daily.runAccountManager).toHaveBeenCalledTimes(1);
     expect(factsMod.gatherSeoFacts).not.toHaveBeenCalled();
@@ -492,7 +531,7 @@ describe("the team's share of a scheduler tick", () => {
 
   it("once the brief is out it analyses one client", async () => {
     db.agentRun.findFirst.mockResolvedValue({ createdAt: d("2026-12-06T04:00:05Z") });
-    expect(await runTeamTick(now)).toEqual({ ...EMPTY_TICK, analysed: 1 });
+    expect(await runTeamTick(now, ONE)).toEqual({ ...EMPTY_TICK, analysed: 1 });
     expect(daily.runAccountManager).not.toHaveBeenCalled();
     expect(factsMod.gatherSeoFacts).toHaveBeenCalledTimes(1);
   });
@@ -500,21 +539,21 @@ describe("the team's share of a scheduler tick", () => {
   it("a brief that fails is recorded as failed, so it is not retried every 15 minutes", async () => {
     db.agentRun.findFirst.mockResolvedValue(null);
     daily.runAccountManager.mockRejectedValue(new Error("db down"));
-    expect(await runTeamTick(now)).toEqual(EMPTY_TICK);
+    expect(await runTeamTick(now, ONE)).toEqual(EMPTY_TICK);
     expect(db.agentRun.create.mock.calls[0]![0].data).toMatchObject({ agent: "account_manager", status: "failed", error: "db down" });
   });
 
   it("an analysis that fails is recorded as failed for that client", async () => {
     db.agentRun.findFirst.mockResolvedValue({ createdAt: d("2026-12-06T04:00:05Z") });
     factsMod.gatherSeoFacts.mockRejectedValue(new Error("no connection"));
-    expect(await runTeamTick(now)).toEqual(EMPTY_TICK);
+    expect(await runTeamTick(now, ONE)).toEqual(EMPTY_TICK);
     expect(db.agentRun.create.mock.calls[0]![0].data).toMatchObject({ agent: "seo_analyst", clientId: "c1", status: "failed", error: "no connection" });
   });
 
   it("does nothing before 04:00 UTC when every client was seen by every weekly agent this week", async () => {
     db.agentRun.findFirst.mockResolvedValue({ createdAt: d("2026-12-05T04:00:05Z") });
     doneThisWeek("seo_analyst", "client_health", "content_planner");
-    expect(await runTeamTick(d("2026-12-06T02:00:00Z"))).toEqual(EMPTY_TICK);
+    expect(await runTeamTick(d("2026-12-06T02:00:00Z"), ONE)).toEqual(EMPTY_TICK);
     expect(daily.runTeamLead).not.toHaveBeenCalled();
     expect(factsMod.gatherSeoFacts).not.toHaveBeenCalled();
   });

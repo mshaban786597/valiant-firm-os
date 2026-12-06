@@ -17,6 +17,7 @@ export type AgentId =
   | "site_technician"
   | "content_planner"
   | "client_health"
+  | "task_checker"
   | "assistant";
 
 export interface TeamAgent {
@@ -93,19 +94,19 @@ export const TEAM: TeamAgent[] = [
     role: "Writes a note for every open website issue: the likely cause, how to confirm it and how to fix it.",
     reads: "The issue, the check that found it and that check's latest results, other issues open on the same site",
     produces: "A note added to the issue's Investigate task in Delivery, and a line in the issue's history",
-    schedule: "One issue per scheduler tick, once it has stayed open two hours (a critical one after 30 minutes, ahead of all other work)",
+    schedule: "Once an issue has stayed open two hours (a critical one after 30 minutes, ahead of all other work)",
     how: "Claude writes the note from what the monitoring check recorded. It has not opened the site, so every cause is a likely one with a step to confirm it.",
     needsYou: "Someone still does the fix. Nothing is changed on a website.",
   },
   {
     id: "content_planner",
     name: "Content Planner",
-    role: "Picks the one piece of content most worth writing next for each client and writes its brief.",
-    reads: "28 days of Search Console queries and pages, the client's services and locations, content already planned",
-    produces: "One content brief per client per week in Review & Approvals",
-    schedule: "Once a week per client, one client per scheduler tick; none while two of its briefs still wait for you",
-    how: "Claude chooses from queries at position 8 to 20 and writes the brief. The brief is dropped unless its keyword is in the stored queries. Without Claude it writes nothing.",
-    needsYou: "Say yes or no to the brief. A yes puts it in the Content Pipeline; nothing is published.",
+    role: "Turns each client's highest-impression search queries into a content plan: up to five options to pick from, most impressions first.",
+    reads: "28 days of Search Console queries and pages, the client's services and locations, content already planned or turned down",
+    produces: "A weekly content plan per client on this page. An option you add goes to the Content Pipeline with a writing task in Delivery",
+    schedule: "Once a week per client",
+    how: "Claude groups the queries into topics and outlines each. A topic is kept only when its keyword is in the stored queries. Without Claude the built-in rules list the top queries with their numbers.",
+    needsYou: "Pick the options to write, or turn them down. Nothing is published.",
   },
   {
     id: "client_health",
@@ -113,9 +114,19 @@ export const TEAM: TeamAgent[] = [
     role: "Checks every client once a week for the measured signs of a client at risk: late work, old issues, overdue invoices, reports not sent, a fall in traffic.",
     reads: "Tasks, website issues, invoices, monthly reports, search clicks and website visits",
     produces: "A level per client (Fine, Watch, At risk) with its reasons, a check-in task for a client at risk, a message when the level changes",
-    schedule: "Once a week per client, one client per scheduler tick",
+    schedule: "Once a week per client",
     how: "Fixed rules set the level, so you can predict it. Claude only writes the wording. How the client feels is not measured.",
     needsYou: "Decide what to do about a client at risk. The client's status is not changed for you.",
+  },
+  {
+    id: "task_checker",
+    name: "Task Checker",
+    role: "Checks whether a task that came from a website check is really done: closes it when the check passes, opens it again when you marked it done but the check still fails.",
+    reads: "Tasks, the website issues behind them, and the checks' latest results",
+    produces: "Closed tasks, reopened tasks with the reason, and a message when it did either",
+    schedule: "Every scheduler tick (15 minutes)",
+    how: "Fixed rules, no model: the check itself is the evidence. A recovered issue must stay recovered two hours before its task is closed.",
+    needsYou: "Tasks that did not come from a check (an SEO review, a report) cannot be checked by a machine: mark those done yourself.",
   },
   {
     id: "assistant",

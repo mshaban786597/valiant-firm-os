@@ -15,7 +15,7 @@ export function RunAgentButton({
 }: {
   label: string;
   busyLabel: string;
-  body: { agent: "seo_analyst" | "client_health" | "content_planner"; clientId: string } | { agent: "daily_brief" } | { agent: "site_technician" };
+  body: { agent: "seo_analyst" | "client_health" | "content_planner"; clientId: string } | { agent: "daily_brief" } | { agent: "site_technician" } | { agent: "team" };
   primary?: boolean;
 }) {
   const router = useRouter();

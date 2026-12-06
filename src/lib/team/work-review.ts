@@ -15,11 +15,13 @@ export interface StuckItem {
   days: number;
   /** Where to open it. */
   path: string;
+  /** The task behind the item, when it is a task, so the page can offer its options. */
+  taskId?: string;
 }
 
 export interface WorkInput {
   now: Date;
-  tasks: { title: string; client: string; status: string; dueDate: Date | null; createdAt: Date; updatedAt: Date }[];
+  tasks: { id?: string; title: string; client: string; status: string; dueDate: Date | null; createdAt: Date; updatedAt: Date }[];
   approvals: { title: string; createdAt: Date }[];
   reportDrafts: { client: string; month: string; createdAt: Date }[];
   unscoredLeads: number;
@@ -62,15 +64,15 @@ export function reviewWork(input: WorkInput): WorkReview {
   for (const t of input.tasks) {
     if (t.status === "Completed") continue;
     if (t.status === "Blocked") {
-      items.push({ kind: "blocked_task", title: t.title, client: t.client, days: days(t.updatedAt, now), path: "/delivery" });
+      items.push({ kind: "blocked_task", title: t.title, client: t.client, days: days(t.updatedAt, now), path: "/delivery", taskId: t.id });
     } else if (t.status === "QA") {
       if (days(t.updatedAt, now) >= CHECK_AFTER_DAYS) {
-        items.push({ kind: "waiting_for_check", title: t.title, client: t.client, days: days(t.updatedAt, now), path: "/delivery" });
+        items.push({ kind: "waiting_for_check", title: t.title, client: t.client, days: days(t.updatedAt, now), path: "/delivery", taskId: t.id });
       }
     } else if (t.dueDate && t.dueDate.getTime() < now.getTime() - OVERDUE_AFTER_DAYS * DAY) {
-      items.push({ kind: "overdue_task", title: t.title, client: t.client, days: days(t.dueDate, now), path: "/delivery" });
+      items.push({ kind: "overdue_task", title: t.title, client: t.client, days: days(t.dueDate, now), path: "/delivery", taskId: t.id });
     } else if (!t.dueDate && t.status === "Backlog" && days(t.createdAt, now) >= STALE_AFTER_DAYS) {
-      items.push({ kind: "stale_task", title: t.title, client: t.client, days: days(t.createdAt, now), path: "/delivery" });
+      items.push({ kind: "stale_task", title: t.title, client: t.client, days: days(t.createdAt, now), path: "/delivery", taskId: t.id });
     }
   }
   for (const a of input.approvals) {

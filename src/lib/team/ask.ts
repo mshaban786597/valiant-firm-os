@@ -118,7 +118,7 @@ export async function gatherAssistantFacts(organizationId: string, now: Date = n
       notScored: today.leads.notScored,
       best: leadsBest.map((l) => ({ business: l.businessName, score: l.leadScore ?? 0, status: l.status })),
     },
-    team: ["seo_analyst", "team_lead", "account_manager", "report_writer", "sales_agent", "site_technician", "content_planner", "client_health"].flatMap((id) => {
+    team: ["seo_analyst", "team_lead", "account_manager", "report_writer", "sales_agent", "site_technician", "content_planner", "client_health", "task_checker"].flatMap((id) => {
       const last = latestBy(id);
       return last ? [{ agent: teamAgent(id)?.name ?? id, lastWorkedOn: day(last.createdAt), lastDid: last.headline.slice(0, 200) }] : [];
     }),
