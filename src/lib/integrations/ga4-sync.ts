@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { getGoogleAccessToken } from "@/lib/integrations/google-auth";
 import {
   GA4_SCOPE,
+  GA4_SHORT_WINDOWS,
   GA4_STATE_COPY,
   defaultGa4Periods,
   engagementRate,
@@ -9,7 +10,9 @@ import {
   ga4ListProperties,
   ga4RunReport,
   ga4WebsiteUrl,
+  ga4WindowRanges,
   toTotals,
+  windowDimension,
   type Ga4ReportRow,
   type Ga4SyncState,
 } from "@/lib/integrations/ga4";
@@ -147,12 +150,41 @@ export async function syncGa4Property(
     ["landing_page", "landingPagePlusQueryString", 25],
     ["device", "deviceCategory", 5],
   ];
+  // Asked together: with the shorter periods a sync makes 25 reports, and one
+  // after the other they would not fit the daily schedule's time for 15 properties.
   const collected: { dimension: string; rows: Ga4ReportRow[] }[] = [];
-  for (const [dimension, apiName, limit] of breakdowns) {
-    const r = await run(current, apiName, limit);
+  const parts28 = await Promise.all(breakdowns.map(([, apiName, limit]) => run(current, apiName, limit)));
+  for (const [i, r] of parts28.entries()) {
     if (!r.ok) return fail(r.state, r.detail);
-    collected.push({ dimension, rows: r.data });
+    collected.push({ dimension: breakdowns[i]![0], rows: r.data });
   }
+
+  // The shorter periods (3, 7 and 15 days, ending on the same day): totals, the
+  // same length before for comparison, and the same breakdowns. The reports of
+  // one period are asked together; a single failure fails the whole sync, so a
+  // period is never stored half read.
+  const sliced = breakdowns.filter(([dimension]) => dimension !== "date");
+  const windowRows: { dimension: string; key: string; values: number[]; startDate: string; endDate: string }[] = [];
+  for (const days of GA4_SHORT_WINDOWS) {
+    const w = ga4WindowRanges(current.endDate, days);
+    const [now, before, ...parts] = await Promise.all([
+      run(w.current),
+      run(w.previous),
+      ...sliced.map(([, apiName, limit]) => run(w.current, apiName, limit)),
+    ]);
+    const bad = [now, before, ...parts].find((r) => !r.ok);
+    if (bad && !bad.ok) return fail(bad.state, bad.detail);
+    const stamp = w.current;
+    if (now.ok) windowRows.push({ dimension: windowDimension("total", days), key: "current", values: now.data[0]?.values ?? [], ...stamp });
+    if (before.ok) windowRows.push({ dimension: windowDimension("total", days), key: "previous", values: before.data[0]?.values ?? [], ...stamp });
+    parts.forEach((part, i) => {
+      if (!part.ok) return;
+      part.data.forEach((row) =>
+        windowRows.push({ dimension: windowDimension(sliced[i]![0], days), key: (row.dims[0] || "(not set)").slice(0, 500), values: row.values, ...stamp }),
+      );
+    });
+  }
+  const windowDimensions = GA4_SHORT_WINDOWS.flatMap((days) => ["total", ...sliced.map(([dimension]) => dimension)].map((d) => windowDimension(d, days)));
 
   const t = toTotals(totalsNow.data[0]?.values ?? []);
   const prev = totalsPrev.data[0] ? toTotals(totalsPrev.data[0].values) : null;
@@ -180,6 +212,27 @@ export async function syncGa4Property(
           };
         }),
       ),
+      skipDuplicates: true,
+    }),
+    // The shorter periods are a snapshot of today, not history: replace them all.
+    prisma.ga4Metric.deleteMany({ where: { ga4PropertyId: property.id, dimension: { in: windowDimensions } } }),
+    prisma.ga4Metric.createMany({
+      data: windowRows.map((row) => {
+        const v = toTotals(row.values);
+        return {
+          organizationId: property.organizationId,
+          ga4PropertyId: property.id,
+          dimension: row.dimension,
+          key: row.key,
+          sessions: v.sessions,
+          users: v.users,
+          keyEvents: v.keyEvents,
+          engagedSessions: v.engagedSessions,
+          views: v.views,
+          periodStart: new Date(`${row.startDate}T00:00:00Z`),
+          periodEnd: new Date(`${row.endDate}T00:00:00Z`),
+        };
+      }),
       skipDuplicates: true,
     }),
     prisma.ga4Property.update({

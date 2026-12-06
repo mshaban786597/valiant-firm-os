@@ -88,6 +88,33 @@ export function parseReport(json: unknown): Ga4ReportRow[] {
   }));
 }
 
+/**
+ * The shorter periods shown next to the 28 days. Users cannot be added up from
+ * the daily rows (one person on two days is one user, not two), so each period
+ * is asked from Analytics on its own and stored.
+ */
+export const GA4_SHORT_WINDOWS = [3, 7, 15] as const;
+
+/** The `days` days ending on `endDate` (inclusive), and the same length just before them. */
+export function ga4WindowRanges(
+  endDate: string,
+  days: number,
+): { current: { startDate: string; endDate: string }; previous: { startDate: string; endDate: string } } {
+  const end = new Date(`${endDate}T00:00:00Z`);
+  const start = new Date(end.getTime() - (days - 1) * 86_400_000);
+  const prevEnd = new Date(start.getTime() - 86_400_000);
+  const prevStart = new Date(prevEnd.getTime() - (days - 1) * 86_400_000);
+  return {
+    current: { startDate: ymd(start), endDate: ymd(end) },
+    previous: { startDate: ymd(prevStart), endDate: ymd(prevEnd) },
+  };
+}
+
+/** How a stored row is marked as belonging to a shorter period, e.g. "channel:7" or "total:3". */
+export function windowDimension(dimension: string, days: number): string {
+  return `${dimension}:${days}`;
+}
+
 /** "20261103" → "2026-11-03" */
 export function ga4Date(value: string): string {
   return /^\d{8}$/.test(value) ? `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}` : value;

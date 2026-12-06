@@ -6,9 +6,11 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { FindPropertiesButton, SyncPropertyButton } from "@/components/analytics/ga4-actions";
 import { Ga4Trend } from "@/components/analytics/ga4-trend";
+import { WindowChips } from "@/components/seo/window-chips";
 import { prisma } from "@/lib/prisma";
 import { requireSessionOrg } from "@/lib/session-org";
-import { GA4_STATE_COPY, changePct, type Ga4SyncState } from "@/lib/integrations/ga4";
+import { GA4_STATE_COPY, changePct, engagementRate, windowDimension, type Ga4SyncState } from "@/lib/integrations/ga4";
+import { describeRange, parseGscWindow, windowRange } from "@/lib/seo/windows";
 
 export const dynamic = "force-dynamic";
 
@@ -16,14 +18,24 @@ const num = (n: number) => n.toLocaleString("en-US");
 const pct = (v: number | null) => (v === null ? "—" : `${(v * 100).toFixed(0)}%`);
 const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : "—");
 
-function Change({ current, previous }: { current: number; previous: number | null }) {
+/** What one property measured in the chosen period. Null when that period is not stored for it yet. */
+interface Figures {
+  sessions: number;
+  users: number;
+  keyEvents: number;
+  views: number;
+  engagementRate: number | null;
+  prevSessions: number | null;
+}
+
+function Change({ current, previous, days }: { current: number; previous: number | null; days: number }) {
   const c = changePct(current, previous);
   if (c === null) return <span className="text-xs text-muted">no earlier data</span>;
   const up = c >= 0;
   return (
     <span className={`text-xs font-semibold ${up ? "text-emerald-700 dark:text-emerald-400" : "text-red-600 dark:text-red-400"}`}>
       {up ? "+" : ""}
-      {c.toFixed(0)}% vs previous 28 days
+      {c.toFixed(0)}% vs previous {days} days
     </span>
   );
 }
@@ -66,8 +78,9 @@ function Breakdown({ title, rows, total }: { title: string; rows: { key: string;
   );
 }
 
-export default async function AnalyticsPage(props: { searchParams?: Promise<{ p?: string }> }) {
+export default async function AnalyticsPage(props: { searchParams?: Promise<{ p?: string; days?: string }> }) {
   const searchParams = await props.searchParams;
+  const days = parseGscWindow(searchParams?.days);
   const { organizationId } = await requireSessionOrg();
   const properties = await prisma.ga4Property.findMany({
     where: { organizationId },
@@ -77,22 +90,63 @@ export default async function AnalyticsPage(props: { searchParams?: Promise<{ p?
 
   const synced = properties.filter((p) => p.syncState === "ok");
   const selected = properties.filter((p) => p.id === searchParams?.p)[0] ?? synced[0] ?? properties[0] ?? null;
+
+  // Figures per property for the chosen period. 28 days is what the sync keeps
+  // on the property; a shorter period is its own stored total, asked from
+  // Analytics by the sync (users cannot be added up from the daily rows).
+  const windowTotals =
+    days === 28
+      ? []
+      : await prisma.ga4Metric.findMany({
+          where: { organizationId, dimension: windowDimension("total", days), ga4PropertyId: { in: synced.map((p) => p.id) } },
+        });
+  const figuresOf = (p: (typeof properties)[number]): Figures | null => {
+    if (p.syncState !== "ok") return null;
+    if (days === 28) {
+      return { sessions: p.sessions28d, users: p.users28d, keyEvents: p.keyEvents28d, views: p.views28d, engagementRate: p.engagementRate, prevSessions: p.prevSessions28d };
+    }
+    const cur = windowTotals.find((r) => r.ga4PropertyId === p.id && r.key === "current");
+    if (!cur) return null;
+    const prev = windowTotals.find((r) => r.ga4PropertyId === p.id && r.key === "previous");
+    return { sessions: cur.sessions, users: cur.users, keyEvents: cur.keyEvents, views: cur.views, engagementRate: engagementRate(cur), prevSessions: prev ? prev.sessions : null };
+  };
+  const figures: Record<string, Figures | null> = {};
+  properties.forEach((p) => (figures[p.id] = figuresOf(p)));
+  const measured = synced.filter((p) => figures[p.id]);
+  const waiting = synced.length - measured.length;
+
+  const breakdownDimensions = ["channel", "device", "source", "landing_page"];
   const metrics =
     selected && selected.periodStart && selected.periodEnd
       ? await prisma.ga4Metric.findMany({
-          where: { ga4PropertyId: selected.id, periodStart: selected.periodStart, periodEnd: selected.periodEnd },
+          where:
+            days === 28
+              ? { ga4PropertyId: selected.id, periodStart: selected.periodStart, periodEnd: selected.periodEnd }
+              : {
+                  ga4PropertyId: selected.id,
+                  OR: [
+                    { dimension: "date", periodStart: selected.periodStart, periodEnd: selected.periodEnd },
+                    { dimension: { in: breakdownDimensions.map((d) => windowDimension(d, days)) } },
+                  ],
+                },
           orderBy: { sessions: "desc" },
         })
       : [];
-  const of = (dimension: string) => metrics.filter((m) => m.dimension === dimension);
-  const trend = of("date")
+  const of = (dimension: string) => metrics.filter((m) => m.dimension === (days === 28 ? dimension : windowDimension(dimension, days)));
+  const range = selected?.periodEnd ? windowRange(selected.periodEnd, days) : null;
+  const trend = metrics
+    .filter((m) => m.dimension === "date" && (!range || (m.key >= range.startDate && m.key <= range.endDate)))
     .map((m) => ({ date: m.key, sessions: m.sessions, users: m.users }))
     .sort((a, b) => (a.date < b.date ? -1 : 1));
 
-  const totals = synced.reduce(
-    (acc, p) => ({ sessions: acc.sessions + p.sessions28d, users: acc.users + p.users28d, keyEvents: acc.keyEvents + p.keyEvents28d }),
+  const totals = measured.reduce(
+    (acc, p) => ({ sessions: acc.sessions + figures[p.id]!.sessions, users: acc.users + figures[p.id]!.users, keyEvents: acc.keyEvents + figures[p.id]!.keyEvents }),
     { sessions: 0, users: 0, keyEvents: 0 },
   );
+  const noTotals = measured.length === 0 && synced.length > 0;
+  const anchor = synced[0]?.periodEnd ?? null;
+  const rangeText = anchor ? describeRange(windowRange(anchor, days)) : null;
+  const sel = selected ? figures[selected.id] : null;
 
   // The same website measured by more than one property splits (or doubles) its numbers.
   const byDomain: Record<string, string[]> = {};
@@ -107,8 +161,9 @@ export default async function AnalyticsPage(props: { searchParams?: Promise<{ p?
   return (
     <PageShell title="Google Analytics" actions={<FindPropertiesButton />}>
       <div className="rounded-xl border border-card-border bg-card p-4 text-sm text-muted">
-        Numbers come straight from Google Analytics 4 for the last 28 complete days. A property appears here once the
-        service account has the Viewer role in Analytics. If a sync fails, the previous numbers stay as they were.
+        Numbers come straight from Google Analytics 4 for the last {days} complete days, ending yesterday. A property
+        appears here once the service account has the Viewer role in Analytics. If a sync fails, the previous numbers
+        stay as they were.
       </div>
 
       {properties.length === 0 ? (
@@ -118,15 +173,23 @@ export default async function AnalyticsPage(props: { searchParams?: Promise<{ p?
         />
       ) : (
         <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <WindowChips basePath="/analytics" days={days} params={{ p: searchParams?.p }} />
+            <p className="text-xs text-muted">
+              {rangeText ?? "No property has been synced yet."}
+              {waiting > 0 ? ` · ${waiting} ${waiting === 1 ? "property has" : "properties have"} no ${days}-day figures stored yet: press Sync now.` : ""}
+            </p>
+          </div>
+
           <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
             <KpiCard label="Properties connected" value={`${synced.length} of ${properties.length}`} hint="Synced successfully" />
             <KpiCard
               label="Sessions (all properties)"
-              value={num(totals.sessions)}
-              hint={duplicated.length ? "Last 28 days · some sites counted in two properties" : "Last 28 days"}
+              value={noTotals ? "Sync needed" : num(totals.sessions)}
+              hint={duplicated.length ? `Last ${days} days · some sites counted in two properties` : `Last ${days} days`}
             />
-            <KpiCard label="Users (all properties)" value={num(totals.users)} hint="Counted per property" />
-            <KpiCard label="Key events (all properties)" value={num(totals.keyEvents)} hint="Conversions set up in GA4" />
+            <KpiCard label="Users (all properties)" value={noTotals ? "Sync needed" : num(totals.users)} hint="Counted per property" />
+            <KpiCard label="Key events (all properties)" value={noTotals ? "Sync needed" : num(totals.keyEvents)} hint="Conversions set up in GA4" />
           </div>
 
           {duplicated.length ? (
@@ -148,7 +211,7 @@ export default async function AnalyticsPage(props: { searchParams?: Promise<{ p?
                 <thead className="bg-background/40 text-left text-xs uppercase tracking-wide text-muted">
                   <tr>
                     <th className="px-4 py-3">Property</th>
-                    <th className="px-4 py-3 text-right">Sessions</th>
+                    <th className="px-4 py-3 text-right">Sessions ({days}d)</th>
                     <th className="px-4 py-3 text-right">Users</th>
                     <th className="px-4 py-3 text-right">Key events</th>
                     <th className="px-4 py-3 text-right">Engagement</th>
@@ -159,10 +222,11 @@ export default async function AnalyticsPage(props: { searchParams?: Promise<{ p?
                 <tbody>
                   {properties.map((p) => {
                     const ok = p.syncState === "ok";
+                    const f = figures[p.id];
                     return (
                       <tr key={p.id} className={`border-t border-card-border ${selected?.id === p.id ? "bg-background/40" : ""}`}>
                         <td className="px-4 py-3">
-                          <Link href={`/analytics?p=${p.id}`} className="font-semibold hover:text-valiant">
+                          <Link href={`/analytics?p=${p.id}${days === 28 ? "" : `&days=${days}`}`} className="font-semibold hover:text-valiant">
                             {p.displayName}
                           </Link>
                           <div className="text-xs text-muted">
@@ -171,16 +235,16 @@ export default async function AnalyticsPage(props: { searchParams?: Promise<{ p?
                           </div>
                         </td>
                         <td className="px-4 py-3 text-right">
-                          {ok ? num(p.sessions28d) : "—"}
-                          {ok ? (
+                          {f ? num(f.sessions) : "—"}
+                          {f ? (
                             <div>
-                              <Change current={p.sessions28d} previous={p.prevSessions28d} />
+                              <Change current={f.sessions} previous={f.prevSessions} days={days} />
                             </div>
                           ) : null}
                         </td>
-                        <td className="px-4 py-3 text-right">{ok ? num(p.users28d) : "—"}</td>
-                        <td className="px-4 py-3 text-right">{ok ? num(p.keyEvents28d) : "—"}</td>
-                        <td className="px-4 py-3 text-right">{ok ? pct(p.engagementRate) : "—"}</td>
+                        <td className="px-4 py-3 text-right">{f ? num(f.users) : "—"}</td>
+                        <td className="px-4 py-3 text-right">{f ? num(f.keyEvents) : "—"}</td>
+                        <td className="px-4 py-3 text-right">{f ? pct(f.engagementRate) : "—"}</td>
                         <td className="px-4 py-3">
                           <StatusBadge
                             label={ok ? "Synced" : p.syncState === "never" ? "Not synced yet" : "Sync failed"}
@@ -188,7 +252,7 @@ export default async function AnalyticsPage(props: { searchParams?: Promise<{ p?
                           />
                           <div className="mt-1 max-w-[260px] text-xs text-muted">
                             {ok
-                              ? `Data to ${day(p.periodEnd)}`
+                              ? `Data to ${day(p.periodEnd)}${f ? "" : ` · no ${days}-day figures yet`}`
                               : p.syncState === "never"
                                 ? "Press Sync now"
                                 : `${GA4_STATE_COPY[p.syncState as Ga4SyncState] ?? p.syncState}${p.lastError ? ` (${p.lastError})` : ""}`}
@@ -205,26 +269,33 @@ export default async function AnalyticsPage(props: { searchParams?: Promise<{ p?
             </div>
           </section>
 
-          {selected && selected.syncState === "ok" ? (
+          {selected && selected.syncState === "ok" && !sel ? (
+            <div className="rounded-xl border border-dashed border-card-border bg-card p-4 text-sm text-muted">
+              {selected.displayName} has no {days}-day figures stored yet. Press Sync now on its row, or wait for the daily
+              sync.
+            </div>
+          ) : null}
+
+          {selected && selected.syncState === "ok" && sel ? (
             <section className="space-y-4">
               <h2 className="section-title">
                 {selected.displayName}{" "}
                 <span className="font-normal text-muted">
-                  · {day(selected.periodStart)} to {day(selected.periodEnd)}
+                  · {range ? `${range.startDate} to ${range.endDate}` : `${day(selected.periodStart)} to ${day(selected.periodEnd)}`} · last {days} days
                 </span>
               </h2>
               <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
-                <KpiCard label="Sessions" value={num(selected.sessions28d)} />
-                <KpiCard label="Users" value={num(selected.users28d)} hint={`${num(selected.newUsers28d)} new`} />
-                <KpiCard label="Page views" value={num(selected.views28d)} />
-                <KpiCard label="Key events" value={num(selected.keyEvents28d)} />
+                <KpiCard label="Sessions" value={num(sel.sessions)} />
+                <KpiCard label="Users" value={num(sel.users)} hint={days === 28 ? `${num(selected.newUsers28d)} new` : undefined} />
+                <KpiCard label="Page views" value={num(sel.views)} />
+                <KpiCard label="Key events" value={num(sel.keyEvents)} />
                 <KpiCard
                   label="Engagement rate"
-                  value={pct(selected.engagementRate)}
-                  hint={selected.avgEngagementSec !== null ? `${Math.round(selected.avgEngagementSec)}s per user` : undefined}
+                  value={pct(sel.engagementRate)}
+                  hint={days === 28 && selected.avgEngagementSec !== null ? `${Math.round(selected.avgEngagementSec)}s per user` : undefined}
                 />
               </div>
-              {selected.keyEvents28d === 0 ? (
+              {sel.keyEvents === 0 ? (
                 <p className="text-xs text-muted">
                   This property recorded no key events in the period. Either no conversion happened, or no event is marked
                   as a key event in GA4 (Admin &gt; Data display &gt; Key events), so leads are not being counted.
@@ -234,10 +305,10 @@ export default async function AnalyticsPage(props: { searchParams?: Promise<{ p?
                 {trend.length ? <Ga4Trend data={trend} /> : <div className="pt-24 text-center text-sm text-muted">No sessions in this period.</div>}
               </ChartCard>
               <div className="grid gap-4 xl:grid-cols-2">
-                <Breakdown title="Channels" rows={of("channel")} total={selected.sessions28d} />
-                <Breakdown title="Devices" rows={of("device")} total={selected.sessions28d} />
-                <Breakdown title="Top sources" rows={of("source").slice(0, 12)} total={selected.sessions28d} />
-                <Breakdown title="Top landing pages" rows={of("landing_page").slice(0, 12)} total={selected.sessions28d} />
+                <Breakdown title="Channels" rows={of("channel")} total={sel.sessions} />
+                <Breakdown title="Devices" rows={of("device")} total={sel.sessions} />
+                <Breakdown title="Top sources" rows={of("source").slice(0, 12)} total={sel.sessions} />
+                <Breakdown title="Top landing pages" rows={of("landing_page").slice(0, 12)} total={sel.sessions} />
               </div>
             </section>
           ) : null}
