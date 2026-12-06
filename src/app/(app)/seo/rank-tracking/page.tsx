@@ -6,9 +6,11 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { prisma } from "@/lib/prisma";
 import { requireSessionOrg } from "@/lib/session-org";
-import { filterRanks, summarizeRanks, trendSegments, type RankRow } from "@/lib/seo/rank-tracking";
+import { RANK_DEFAULT_WINDOW, filterRanks, summarizeRanks, trendSegments, type RankRow } from "@/lib/seo/rank-tracking";
 import { loadRankRows, siteHost as host } from "@/lib/seo/rank-data";
-import { RANK_FILTERS as FILTERS, parseRankFilter, rankFilterCounts, rankFilterLabel } from "@/lib/seo/rank-export";
+import { parseRankFilter, rankFilterCounts, rankFilterLabel, rankFilters } from "@/lib/seo/rank-export";
+import { WindowChips } from "@/components/seo/window-chips";
+import { describeRange, parseGscWindow, windowRange } from "@/lib/seo/windows";
 
 export const dynamic = "force-dynamic";
 
@@ -88,7 +90,12 @@ export default async function RankTrackingPage(
   }
 
   const end = property.periodEnd!;
-  const { rows: all, firstDay } = await loadRankRows({ id: property.id, periodEnd: end });
+  // The period compared: the last `days` days against the `days` days before them.
+  const days = parseGscWindow(searchParams?.days, RANK_DEFAULT_WINDOW);
+  const { rows: all, firstDay, rangeDays } = await loadRankRows({ id: property.id, periodEnd: end }, days);
+  const FILTERS = rankFilters(days);
+  const current = windowRange(end, days);
+  const previous = windowRange(new Date(end.getTime() - days * 86_400_000), days);
   const summary = summarizeRanks(all);
   const filter = parseRankFilter(searchParams?.filter);
   const rows = filterRanks(all, filter);
@@ -96,6 +103,7 @@ export default async function RankTrackingPage(
   const download = (format: string, scope: "view" | "groups") => {
     const q = new URLSearchParams({ property: property.id, format, scope });
     if (scope === "view") q.set("filter", filter);
+    if (days !== RANK_DEFAULT_WINDOW) q.set("days", String(days));
     return `/api/seo/rank-export?${q.toString()}`;
   };
   const fileLink = "rounded-lg border border-card-border px-2.5 py-1 text-xs font-semibold hover:border-valiant/40";
@@ -107,6 +115,7 @@ export default async function RankTrackingPage(
     q.set("property", params.property ?? property.id);
     const f = params.filter ?? filter;
     if (f !== "all") q.set("filter", f);
+    if (days !== RANK_DEFAULT_WINDOW) q.set("days", String(days));
     return `/seo/rank-tracking?${q.toString()}`;
   };
 
@@ -121,13 +130,27 @@ export default async function RankTrackingPage(
         ))}
       </div>
 
+      <WindowChips
+        basePath="/seo/rank-tracking"
+        days={days}
+        defaultDays={RANK_DEFAULT_WINDOW}
+        params={{ property: property.id, filter: filter === "all" ? undefined : filter }}
+      />
+
       <div className="rounded-xl border border-card-border bg-card p-3 text-xs text-muted">
         <span className="font-semibold text-foreground">{property.client?.businessName ?? host(property.siteUrl)}</span> ·
         positions observed in Search Console, web search
-        {firstDay ? `, ${firstDay.toISOString().slice(0, 10)} to ${end.toISOString().slice(0, 10)}` : ""}. Current
-        = last 7 days, previous = the 7 days before, both weighted by impressions. A day with no impressions has
-        no position. Each sync adds new days, so history grows over time.
+        {firstDay ? `, ${firstDay.toISOString().slice(0, 10)} to ${end.toISOString().slice(0, 10)}` : ""}. Now = last{" "}
+        {days} days ({describeRange(current)}), previous = the {days} days before ({describeRange(previous)}), both
+        weighted by impressions. A day with no impressions has no position. Each sync adds new days, so history grows
+        over time.
       </div>
+
+      {property.lastError ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+          <span className="font-semibold">Note from the last sync:</span> {property.lastError}
+        </div>
+      ) : null}
 
       {all.length === 0 ? (
         <EmptyState
@@ -137,13 +160,13 @@ export default async function RankTrackingPage(
       ) : (
         <>
           <div className="grid grid-cols-2 gap-4 md:grid-cols-4 xl:grid-cols-7">
-            <KpiCard label="Queries tracked" value={summary.tracked.toLocaleString()} hint="Seen in the last 28 days" />
-            <KpiCard label="Ranking this week" value={summary.rankingNow.toLocaleString()} />
+            <KpiCard label="Queries tracked" value={summary.tracked.toLocaleString()} hint={`Seen in the last ${rangeDays} days`} />
+            <KpiCard label={`Ranking in last ${days} days`} value={summary.rankingNow.toLocaleString()} />
             <KpiCard label="Top 3" value={String(summary.top3)} />
             <KpiCard label="Page 1" value={String(summary.page1)} />
-            <KpiCard label="Moved up" value={String(summary.improved)} hint="vs previous 7 days" />
-            <KpiCard label="Moved down" value={String(summary.declined)} hint="vs previous 7 days" />
-            <KpiCard label="New this week" value={String(summary.newlySeen)} />
+            <KpiCard label="Moved up" value={String(summary.improved)} hint={`vs previous ${days} days`} />
+            <KpiCard label="Moved down" value={String(summary.declined)} hint={`vs previous ${days} days`} />
+            <KpiCard label={`New in last ${days} days`} value={String(summary.newlySeen)} />
           </div>
 
           <div className="flex flex-wrap gap-2" aria-label="Filter">
@@ -158,7 +181,7 @@ export default async function RankTrackingPage(
             <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold">
-                  Download this view: {rankFilterLabel(filter)} ({rows.length.toLocaleString()})
+                  Download this view: {rankFilterLabel(filter, days)}, {days}-day comparison ({rows.length.toLocaleString()})
                 </span>
                 {FORMATS.map((f) => (
                   <a key={f.key} href={download(f.key, "view")} download className={fileLink}>
@@ -192,10 +215,10 @@ export default async function RankTrackingPage(
                     <th className="px-4 py-3">Position now</th>
                     <th className="px-4 py-3">Previous</th>
                     <th className="px-4 py-3">Movement</th>
-                    <th className="px-4 py-3">Best (28d)</th>
+                    <th className="px-4 py-3">Best ({rangeDays}d)</th>
                     <th className="px-4 py-3">Impressions</th>
                     <th className="px-4 py-3">Clicks</th>
-                    <th className="px-4 py-3">28-day trend</th>
+                    <th className="px-4 py-3">{rangeDays}-day trend</th>
                   </tr>
                 </thead>
                 <tbody>

@@ -10,10 +10,10 @@ export const GSC_WINDOWS = [3, 7, 15, 28] as const;
 export type GscWindow = (typeof GSC_WINDOWS)[number];
 export const DEFAULT_GSC_WINDOW: GscWindow = 28;
 
-/** The window named in the address bar, or 28 days for anything else. */
-export function parseGscWindow(value: string | undefined | null): GscWindow {
+/** The window named in the address bar, or the page's default (28 days unless given) for anything else. */
+export function parseGscWindow(value: string | undefined | null, fallback: GscWindow = DEFAULT_GSC_WINDOW): GscWindow {
   const n = Number(value);
-  return (GSC_WINDOWS as readonly number[]).includes(n) ? (n as GscWindow) : DEFAULT_GSC_WINDOW;
+  return (GSC_WINDOWS as readonly number[]).includes(n) ? (n as GscWindow) : fallback;
 }
 
 const ymd = (d: Date) => d.toISOString().slice(0, 10);

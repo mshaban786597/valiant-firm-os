@@ -9,18 +9,21 @@ export function WindowChips({
   basePath,
   days,
   params = {},
+  defaultDays = 28,
 }: {
   basePath: string;
   days: GscWindow;
   /** Other address parameters to keep, e.g. the chosen site. */
   params?: Record<string, string | undefined>;
+  /** The period the page shows when the address names none; it is left out of the link. */
+  defaultDays?: GscWindow;
 }) {
   const href = (w: GscWindow) => {
     const q = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v) q.set(k, v);
     });
-    if (w !== 28) q.set("days", String(w));
+    if (w !== defaultDays) q.set("days", String(w));
     const s = q.toString();
     return s ? `${basePath}?${s}` : basePath;
   };

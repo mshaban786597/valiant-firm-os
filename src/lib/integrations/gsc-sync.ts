@@ -133,6 +133,32 @@ export async function syncGscProperty(
 
   const periodStart = new Date(`${period.startDate}T00:00:00Z`);
   const periodEnd = new Date(`${period.endDate}T00:00:00Z`);
+
+  // Rank tracking can compare the last 28 days with the 28 before them, which
+  // needs 56 days of daily positions. Days older than this period are only
+  // kept from earlier syncs, so a property synced for less than four weeks is
+  // short of them: ask for the missing earlier days once. This read is extra;
+  // if it fails the sync still succeeds and it is tried again next time.
+  const earlierFrom = new Date(periodStart.getTime() - 28 * 86_400_000);
+  const oldest = await prisma.gscRankDay.findFirst({ where: { propertyId: property.id }, orderBy: { date: "asc" }, select: { date: true } });
+  let earlierRows: typeof rankRows = [];
+  let earlierNote: string | null = null;
+  if (!oldest || oldest.date.getTime() > earlierFrom.getTime()) {
+    const earlierTo = new Date(Math.min(periodStart.getTime(), oldest ? oldest.date.getTime() : periodStart.getTime()) - 86_400_000);
+    if (earlierTo.getTime() >= earlierFrom.getTime()) {
+      const earlier = await gscQuery({ ...base, startDate: earlierFrom.toISOString().slice(0, 10), endDate: earlierTo.toISOString().slice(0, 10), dimension: "query_date" });
+      if (earlier.ok) {
+        earlierRows = earlier.data
+          .map((r) => {
+            const i = r.key.indexOf("\t");
+            return { date: r.key.slice(0, i), query: r.key.slice(i + 1), clicks: r.clicks, impressions: r.impressions, position: r.position };
+          })
+          .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.date) && r.query && r.position !== null);
+      } else {
+        earlierNote = `The earlier days for the 28-day rank comparison could not be read (${earlier.detail}), so its previous period is incomplete. The next sync tries again.`.slice(0, 300);
+      }
+    }
+  }
   const total = totals.data[0] ?? { key: "total", clicks: 0, impressions: 0, position: null };
   const all = [
     { dimension: "total", rows: [total] },
@@ -168,7 +194,8 @@ export async function syncGscProperty(
       where: { propertyId: property.id, date: { gte: periodStart, lte: periodEnd } },
     }),
     prisma.gscRankDay.createMany({
-      data: rankRows.map((r) => ({
+      // The earlier days are only added where nothing is stored: duplicates are skipped.
+      data: [...rankRows, ...earlierRows].map((r) => ({
         propertyId: property.id,
         query: r.query.slice(0, 500),
         date: new Date(`${r.date}T00:00:00Z`),
@@ -191,7 +218,8 @@ export async function syncGscProperty(
         syncState: "ok",
         lastAttemptAt: now,
         lastSyncAt: now,
-        lastError: null,
+        // The sync succeeded; this is only a note when the extra read above failed.
+        lastError: earlierNote,
         dataThrough: periodEnd,
         periodStart,
         periodEnd,

@@ -33,6 +33,17 @@ export interface RankRow {
   trend: (number | null)[];
 }
 
+/** The period Rank Tracking compares when none is chosen: this week against last week. */
+export const RANK_DEFAULT_WINDOW = 7;
+
+/**
+ * How many days of positions a period needs: the period itself and the same
+ * length before it, and never less than 28 so the trend line stays readable.
+ */
+export function rankRangeDays(windowDays: number): number {
+  return Math.max(28, 2 * windowDays);
+}
+
 const DAY = 86_400_000;
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
 

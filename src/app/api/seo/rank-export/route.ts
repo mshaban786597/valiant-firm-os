@@ -5,6 +5,8 @@ import { writeAuditLog } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
 import { loadRankRows, siteHost } from "@/lib/seo/rank-data";
 import { parseRankFilter, rankExportFile } from "@/lib/seo/rank-export";
+import { RANK_DEFAULT_WINDOW } from "@/lib/seo/rank-tracking";
+import { parseGscWindow } from "@/lib/seo/windows";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,6 +16,7 @@ const querySchema = z.object({
   format: z.enum(["csv", "xlsx", "pdf"]),
   scope: z.enum(["view", "groups"]).default("view"),
   filter: z.string().optional(),
+  days: z.string().optional(),
 });
 
 /**
@@ -21,6 +24,7 @@ const querySchema = z.object({
  *
  *   ?property=<id>&format=csv|xlsx|pdf&scope=view&filter=down   one filter
  *   ?property=<id>&format=csv|xlsx|pdf&scope=groups             every query, split by movement
+ *   &days=3|7|15|28                                             the period compared (default 7)
  */
 export async function GET(req: Request) {
   const org = await requireApiOrg();
@@ -30,6 +34,7 @@ export async function GET(req: Request) {
   if (!parsed.success) return NextResponse.json({ error: "Invalid request", issues: parsed.error.flatten() }, { status: 400 });
   const { format, scope } = parsed.data;
   const filter = parseRankFilter(parsed.data.filter);
+  const days = parseGscWindow(parsed.data.days, RANK_DEFAULT_WINDOW);
 
   const property = await prisma.gscProperty.findFirst({
     where: { id: parsed.data.property, organizationId: org.organizationId },
@@ -38,13 +43,14 @@ export async function GET(req: Request) {
   if (!property) return NextResponse.json({ error: "Not found" }, { status: 404 });
   if (!property.periodEnd) return NextResponse.json({ error: "This property has not been synced yet." }, { status: 409 });
 
-  const { rows } = await loadRankRows({ id: property.id, periodEnd: property.periodEnd });
+  const { rows } = await loadRankRows({ id: property.id, periodEnd: property.periodEnd }, days);
   const file = rankExportFile(
     rows,
     {
       site: siteHost(property.siteUrl),
       clientName: property.client?.businessName ?? null,
       dataThrough: property.periodEnd.toISOString().slice(0, 10),
+      days,
       filter,
       scope,
       generatedAt: new Date(),
@@ -58,7 +64,7 @@ export async function GET(req: Request) {
     action: "seo.rank.export",
     entity: "GscProperty",
     entityId: property.id,
-    meta: { format, scope, filter, rows: rows.length },
+    meta: { format, scope, filter, days, rows: rows.length },
   });
 
   return new Response(new Uint8Array(file.body), {
