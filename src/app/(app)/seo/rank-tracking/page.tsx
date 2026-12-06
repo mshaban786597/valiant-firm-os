@@ -6,27 +6,16 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { prisma } from "@/lib/prisma";
 import { requireSessionOrg } from "@/lib/session-org";
-import {
-  buildRankRows,
-  filterRanks,
-  summarizeRanks,
-  trendSegments,
-  type RankFilter,
-  type RankRow,
-} from "@/lib/seo/rank-tracking";
+import { filterRanks, summarizeRanks, trendSegments, type RankRow } from "@/lib/seo/rank-tracking";
+import { loadRankRows, siteHost as host } from "@/lib/seo/rank-data";
+import { RANK_FILTERS as FILTERS, parseRankFilter, rankFilterCounts, rankFilterLabel } from "@/lib/seo/rank-export";
 
 export const dynamic = "force-dynamic";
 
-const host = (siteUrl: string) =>
-  siteUrl.replace(/^sc-domain:/, "").replace(/^https?:\/\//, "").replace(/\/$/, "");
-
-const FILTERS: { key: RankFilter; label: string }[] = [
-  { key: "all", label: "All" },
-  { key: "top10", label: "Page 1" },
-  { key: "up", label: "Moved up" },
-  { key: "down", label: "Moved down" },
-  { key: "new", label: "New" },
-  { key: "lost", label: "Not seen this week" },
+const FORMATS: { key: "xlsx" | "csv" | "pdf"; label: string }[] = [
+  { key: "xlsx", label: "Excel" },
+  { key: "csv", label: "CSV" },
+  { key: "pdf", label: "PDF" },
 ];
 
 function band(pos: number) {
@@ -99,21 +88,17 @@ export default async function RankTrackingPage(
   }
 
   const end = property.periodEnd!;
-  const from = new Date(end.getTime() - 27 * 86_400_000);
-  const days = await prisma.gscRankDay.findMany({
-    where: { propertyId: property.id, date: { gte: from, lte: end } },
-    select: { query: true, date: true, clicks: true, impressions: true, position: true },
-    take: 60_000,
-  });
-
-  const all = buildRankRows(
-    days.map((d) => ({ ...d, date: d.date.toISOString().slice(0, 10) })),
-    end,
-  );
+  const { rows: all, firstDay } = await loadRankRows({ id: property.id, periodEnd: end });
   const summary = summarizeRanks(all);
-  const filter = (FILTERS.filter((f) => f.key === searchParams?.filter)[0]?.key ?? "all") as RankFilter;
+  const filter = parseRankFilter(searchParams?.filter);
   const rows = filterRanks(all, filter);
-  const firstDay = days.length ? days.reduce((m, d) => (d.date < m ? d.date : m), days[0]!.date) : null;
+  const counts = rankFilterCounts(all);
+  const download = (format: string, scope: "view" | "groups") => {
+    const q = new URLSearchParams({ property: property.id, format, scope });
+    if (scope === "view") q.set("filter", filter);
+    return `/api/seo/rank-export?${q.toString()}`;
+  };
+  const fileLink = "rounded-lg border border-card-border px-2.5 py-1 text-xs font-semibold hover:border-valiant/40";
 
   const chip = (active: boolean) =>
     `rounded-lg border px-2.5 py-1 text-xs font-semibold ${active ? "border-valiant/40 bg-valiant-soft" : "border-card-border text-muted hover:text-foreground"}`;
@@ -161,12 +146,39 @@ export default async function RankTrackingPage(
             <KpiCard label="New this week" value={String(summary.newlySeen)} />
           </div>
 
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2" aria-label="Filter">
             {FILTERS.map((f) => (
-              <Link key={f.key} href={link({ filter: f.key })} className={chip(filter === f.key)}>
-                {f.label}
+              <Link key={f.key} href={link({ filter: f.key })} className={chip(filter === f.key)} aria-current={filter === f.key ? "true" : undefined}>
+                {f.label} ({counts[f.key].toLocaleString()})
               </Link>
             ))}
+          </div>
+
+          <div className="rounded-xl border border-card-border bg-card p-3" aria-label="Download">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold">
+                  Download this view: {rankFilterLabel(filter)} ({rows.length.toLocaleString()})
+                </span>
+                {FORMATS.map((f) => (
+                  <a key={f.key} href={download(f.key, "view")} download className={fileLink}>
+                    {f.label}
+                  </a>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold">Download everything, each movement in its own group ({all.length.toLocaleString()})</span>
+                {FORMATS.map((f) => (
+                  <a key={f.key} href={download(f.key, "groups")} download className={fileLink}>
+                    {f.label}
+                  </a>
+                ))}
+              </div>
+            </div>
+            <p className="mt-2 text-xs text-muted">
+              A file holds every query of its view, not only the first 300 shown below. Excel puts each group on its own
+              sheet; the PDF gives each group its own section; the CSV has a Movement column to sort by.
+            </p>
           </div>
 
           {rows.length === 0 ? (

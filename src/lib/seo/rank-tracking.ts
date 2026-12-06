@@ -125,7 +125,7 @@ export function summarizeRanks(rows: RankRow[]): RankSummary {
   };
 }
 
-export type RankFilter = "all" | "top10" | "up" | "down" | "new" | "lost";
+export type RankFilter = "all" | "top10" | "up" | "down" | "flat" | "new" | "lost";
 
 export function filterRanks(rows: RankRow[], filter: RankFilter): RankRow[] {
   if (filter === "top10") return rows.filter((r) => r.current !== null && r.current <= 10);
