@@ -1,0 +1,85 @@
+/**
+ * The AI team: who is on it and what each one is allowed to do. Pure, so the
+ * page and the tests can read it without a database.
+ *
+ * One rule covers the whole team: an agent may read the tool's data, write
+ * analysis, drafts, tasks and alerts inside the tool, and tell the owner.
+ * Nothing it writes goes to a client, a prospect or a website on its own;
+ * that always waits for a person in Review & Approvals.
+ */
+
+export type AgentId = "seo_analyst" | "team_lead" | "account_manager" | "report_writer" | "sales_agent";
+
+export interface TeamAgent {
+  id: AgentId;
+  name: string;
+  /** One line: the job. */
+  role: string;
+  /** What it reads. */
+  reads: string;
+  /** What it produces inside the tool. */
+  produces: string;
+  /** When it works. */
+  schedule: string;
+  /** How it reaches its conclusions: Claude, fixed rules, or which part is which. */
+  how: string;
+  /** What still needs a person. */
+  needsYou: string;
+}
+
+export const TEAM: TeamAgent[] = [
+  {
+    id: "seo_analyst",
+    name: "SEO Analyst",
+    role: "Reads each client's search and traffic numbers every week and says what changed and what to do about it.",
+    reads: "Search Console (clicks, impressions, queries, daily positions), Analytics, open site issues, open SEO tasks",
+    produces: "A weekly analysis per client, up to two SEO tasks in Delivery, a message on the alert channels",
+    schedule: "Once a week per client, one client per scheduler tick",
+    how: "Claude writes the analysis from the stored numbers. Built-in rules write a plainer one when Claude is not connected.",
+    needsYou: "Check a task before anyone acts on it. Nothing is changed on a website.",
+  },
+  {
+    id: "team_lead",
+    name: "Team Lead",
+    role: "Looks every morning for work that is stuck: late tasks, tasks nobody picked up, approvals and reports waiting.",
+    reads: "Tasks, approvals, report drafts, leads",
+    produces: "A list of what is stuck, used by the daily brief",
+    schedule: "Every day from 04:00 UTC",
+    how: "Fixed rules, no model: a task is late when its due date has passed, stale after 14 days untouched in the backlog, and so on.",
+    needsYou: "Decide or reassign what it lists.",
+  },
+  {
+    id: "account_manager",
+    name: "Account Manager",
+    role: "Writes the owner's morning brief: what happened yesterday and which decisions are waiting.",
+    reads: "Site issues, the Team Lead's list, traffic per client, new leads, the other agents' work",
+    produces: "The daily brief, sent to the alert channels",
+    schedule: "Every day from 04:00 UTC, after the Team Lead",
+    how: "Claude writes the brief from the morning's facts. Built-in rules write a plainer one when Claude is not connected.",
+    needsYou: "Nothing: it only reports.",
+  },
+  {
+    id: "report_writer",
+    name: "Report Writer",
+    role: "Drafts each client's monthly report from measured numbers and writes its summary.",
+    reads: "Analytics and Search Console for the calendar month, completed tasks, resolved incidents",
+    produces: "A draft report with a summary, and a message when it is ready",
+    schedule: "From the 3rd of each month, one client per scheduler tick",
+    how: "The numbers are read from Google and the tool's own records. Claude writes the summary.",
+    needsYou: "Read the draft and send it yourself. A draft is never sent to a client.",
+  },
+  {
+    id: "sales_agent",
+    name: "Sales Agent",
+    role: "Finds low-ranking local businesses, scores them and drafts the first outreach email.",
+    reads: "Saved searches, the prospect's public website, the lead record",
+    produces: "New leads with evidence, a score, and a draft email in Review & Approvals",
+    schedule: "Daily at 13:30 UTC; each saved search at most once a week",
+    how: "A search and fixed rules find the businesses and write the draft from a template. Claude scores each lead.",
+    needsYou: "Approve every email. Sending is switched off until you turn it on.",
+  },
+];
+
+export function teamAgent(id: string): TeamAgent | undefined {
+  return TEAM.find((a) => a.id === id);
+}

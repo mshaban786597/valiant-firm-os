@@ -29,6 +29,7 @@ import {
   ShoppingCart,
   Target,
   Users,
+  UsersRound,
   Workflow,
   type LucideIcon,
 } from "lucide-react";
@@ -54,6 +55,7 @@ export const NAV_GROUPS: NavGroup[] = [
     title: "Command",
     items: [
       { href: "/dashboard", label: "Dashboard", icon: Gauge },
+      { href: "/ai-team", label: "AI Team", icon: UsersRound },
       { href: "/automation-system", label: "Automation System", icon: Cpu },
       { href: "/approvals", label: "Review & Approvals", icon: ClipboardCheck },
       { href: "/search", label: "Search", icon: SearchCode },

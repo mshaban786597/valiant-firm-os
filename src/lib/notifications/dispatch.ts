@@ -25,6 +25,8 @@ export type NotificationEvent =
   | "campaign_sent"
   | "site_digest"
   | "workflow_alert"
+  | "team_report"
+  | "daily_brief"
   | "test";
 
 import { channelStatus, type Channel } from "@/lib/notifications/channels";
@@ -57,6 +59,8 @@ const EVENT_LABEL: Record<NotificationEvent, string> = {
   campaign_sent: "Email campaign sent",
   site_digest: "Daily site report",
   workflow_alert: "Alert",
+  team_report: "AI team",
+  daily_brief: "Daily brief",
   test: "Test",
 };
 

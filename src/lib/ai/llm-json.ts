@@ -33,6 +33,24 @@ async function llmJson(system: string, user: string, schema: z.ZodType, effort: 
   return null;
 }
 
+/**
+ * One structured reply for any schema: the reply is constrained to the schema
+ * and checked against it again here. Null when Claude is not connected, the
+ * call failed or the reply does not fit, so the caller uses its built-in rules.
+ */
+export async function aiStructured<T>(
+  system: string,
+  user: string,
+  schema: z.ZodType<T>,
+  effort: ClaudeEffort = "medium",
+): Promise<{ provider: "anthropic"; value: T; tokensUsed?: number; costEstimate?: number } | null> {
+  const got = await llmJson(system, user, schema, effort);
+  if (!got) return null;
+  const parsed = schema.safeParse(got.json);
+  if (!parsed.success) return null;
+  return { provider: got.provider, value: parsed.data, tokensUsed: got.tokensUsed, costEstimate: got.costEstimate };
+}
+
 export async function aiLeadScoreJson(
   system: string,
   user: string,

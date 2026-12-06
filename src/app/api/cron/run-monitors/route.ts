@@ -6,6 +6,7 @@ import { runMonitorsBatch } from "@/lib/monitoring/run-batch";
 import { fireReportDue } from "@/lib/automations/scheduled";
 import { sendDailyDigest } from "@/lib/monitoring/daily-digest";
 import { draftDueMonthlyReports } from "@/lib/reports/draft-due";
+import { runTeamTick } from "@/lib/team/tick";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,7 +21,8 @@ const UPTIME_RECHECK_PAUSE_MS = 20_000;
  * `Authorization: Bearer`). Scheduled every 15 minutes by a cron job on the
  * host. The same tick fires the time-based workflow trigger "report due" and
  * sends the daily site report, and from the 3rd of the month drafts last
- * month's client reports, one per tick.
+ * month's client reports, one per tick. The AI team's daily brief and weekly
+ * client analyses run here too, one piece of work per tick.
  */
 export async function GET(req: Request) {
   const secret = process.env.CRON_SECRET;
@@ -93,9 +95,17 @@ export async function GET(req: Request) {
     await telemetry.info({ source: "cron.report-drafts", message: `Monthly report drafted (${drafts.drafted}); ${drafts.waiting} still to do` });
   }
 
+  // Not on a tick that drafted a report: both call Claude, and a tick stays short.
+  const team = drafts.drafted > 0 ? { briefSent: 0, analysed: 0 } : await runTeamTick().catch(() => ({ briefSent: 0, analysed: 0 }));
+  if (team.briefSent > 0 || team.analysed > 0) {
+    await telemetry.info({ source: "cron.ai-team", message: `AI team: ${team.briefSent} daily brief, ${team.analysed} client analysed` });
+  }
+
   return NextResponse.json({
     success: true,
     ...summary,
+    teamBrief: team.briefSent,
+    teamAnalysed: team.analysed,
     reportsDrafted: drafts.drafted,
     uptimeRechecked: rechecked,
     reportDueFired: reportDue.fired,

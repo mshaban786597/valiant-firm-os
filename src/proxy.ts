@@ -19,6 +19,7 @@ const PROTECTED_PREFIXES = [
   "/reports",
   "/monitoring",
   "/automation-system",
+  "/ai-team",
   "/approvals",
   "/integrations",
   "/health",

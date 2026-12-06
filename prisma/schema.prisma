@@ -152,6 +152,7 @@ model Organization {
   ecommerceMetrics         EcommerceMetric[]
   monitors                 Monitor[]
   notificationLogs         NotificationLog[]
+  agentRuns                AgentRun[]
   approvalRequests         ApprovalRequest[]
   monitorChecks            MonitorCheck[]
   incidents                Incident[]
@@ -422,6 +423,7 @@ model Client {
   campaigns          Campaign[]
   ecommerceStores    EcommerceStore[]
   wonFromDeal        Deal?               @relation("DealClient")
+  agentRuns          AgentRun[]
   monitors           Monitor[]
   incidents          Incident[]
   founderAlerts      FounderAlert[]
@@ -1763,6 +1765,36 @@ model GbpMetricDay {
   location GbpLocation @relation(fields: [gbpLocationId], references: [id], onDelete: Cascade)
 
   @@unique([gbpLocationId, date])
+}
+
+// One piece of work done by a member of the AI team: what it was given, what it
+// concluded and what it did about it. Kept so the owner can check the work.
+model AgentRun {
+  id             String   @id @default(uuid())
+  organizationId String
+  agent          String // seo_analyst | team_lead | account_manager | report_writer | sales_agent
+  clientId       String?
+  // What the run covers: a day ("2026-12-06") or a range ("2026-11-27..2026-12-03").
+  period         String?
+  status         String // ok | failed
+  // Who wrote the conclusions: "anthropic" (Claude) or "rules" (the built-in rules).
+  provider       String
+  model          String?
+  headline       String
+  output         Json
+  // The facts the agent was given, so its conclusions can be checked against them.
+  facts          Json?
+  tasksCreated   Int      @default(0)
+  tokensUsed     Int?
+  costEstimate   Decimal? @db.Decimal(12, 4)
+  error          String?
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  client       Client?      @relation(fields: [clientId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, agent, createdAt])
+  @@index([organizationId, clientId, agent, createdAt])
 }
 
 // A sign-in to an outside tool on the organization's behalf. Tokens are stored encrypted.

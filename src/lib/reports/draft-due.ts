@@ -4,6 +4,7 @@ import { dueReportClientIds, reportDueWindow } from "@/lib/automations/signals";
 import { notify } from "@/lib/notifications/dispatch";
 import { summarizeReport } from "@/lib/report-scheduler";
 import { draftMonthlyReport } from "@/lib/reports/monthly-draft";
+import { saveAgentRun } from "@/lib/team/runs";
 
 /**
  * Day of the month (UTC) from which last month's drafts are made. Not the 1st:
@@ -52,7 +53,16 @@ export async function draftDueMonthlyReports(now: Date = new Date(), limit = 1):
     drafted++;
 
     const report = await prisma.report.findUnique({ where: { id: r.reportId }, include: { client: { select: { businessName: true } } } });
-    if (report) await summarizeReport(report).catch(() => null);
+    const summaryBy = report ? await summarizeReport(report).catch(() => null) : null;
+    await saveAgentRun({
+      organizationId: client.organizationId,
+      agent: "report_writer",
+      clientId: id,
+      period: w.period,
+      provider: summaryBy === "anthropic" ? "anthropic" : "rules",
+      headline: `${r.clientName}: ${w.period} report drafted, organic sessions ${r.organicSessions ?? "not available"}`,
+      output: { reportId: r.reportId, organicSessions: r.organicSessions, summaryWritten: summaryBy !== null, notes: r.notes },
+    });
     await notify({
       organizationId: client.organizationId,
       event: "report_ready",
