@@ -67,11 +67,20 @@ never run `npm run pilots` or `npm run db:seed:demo` against it, and no sample d
   - `telegram/*` — the alerts bot answering questions: `POST /api/telegram/webhook`
     (secret-gated, only the alerts chat is answered), voice notes via Google Speech-to-Text.
   - `agents/*` — the Automation System page's agent cards (`registry.ts`) and the website
-    fix queue Claude Code works from the owner's computer (`claude-code.ts`,
-    `scripts/claude-code-queue.ts`, `changes/lifecycle.ts` + `changes/recheck.ts`).
+    fix queue Claude Code works from the owner's computers (`claude-code.ts`,
+    `claude-code-work.ts`, `scripts/claude-code-queue.ts`, `changes/lifecycle.ts` +
+    `changes/recheck.ts`). A computer without the repository connects with a code
+    (`computer-keys.ts`, model `AgentComputer`, `/api/claude-code/*`).
+  - `sites/*` — the one website fix the tool makes itself, on the server, with every
+    computer off: missing security headers in a site's `.htaccess` (`header-fix.ts` pure,
+    `site-files.ts` reads/writes that one file for websites on the tool's own hosting
+    account, `site-fixer.ts` plans and applies). A proposal the tool will apply carries
+    `payload.auto`; it is applied only after the owner's yes, a copy is kept in
+    `~/agency-os-backups/<approvalId>/`, and the old file goes back if the home page
+    errors or the check still fails. Never add a Content-Security-Policy this way.
   - `audit.ts`, `telemetry.ts`, `api-logger.ts` — audit + observability.
 - `src/lib/schemas/*` — Zod input/output schemas. `src/components/ui/*` — shared UI.
-- `prisma/schema.prisma` — 70 models. `prisma/seed.ts` (system-only, production-safe),
+- `prisma/schema.prisma` — 71 models. `prisma/seed.ts` (system-only, production-safe),
   `prisma/seed-demo.ts` (dev sample data). `tests/*` — vitest. `e2e/*` — Playwright.
   `scripts/*` — data + auth ops.
 
@@ -128,7 +137,8 @@ Hostinger cron jobs call secret-gated `/api/cron/*` endpoints (list in
 `docs/PRODUCTION_READINESS.md`). The 15-minute `run-monitors` tick also fires the
 "report due" trigger, sends the daily site report (from 04:00 UTC) and, from the 3rd of
 the month, drafts last month's client reports. It also sends any report the owner asked for
-"when final" that has become final. `run-monitors` and `process-outreach` each
+"when final" that has become final, and runs the site fixer (`cron.site-fixes`): approved
+header fixes are made, new ones are proposed. `run-monitors` and `process-outreach` each
 work on one prospect per call after responding (website review, then the email draft). Email to prospects stays off unless
 `OUTREACH_LIVE_SENDING` is set; campaigns are locked to the allowed recipient list.
 
@@ -152,8 +162,17 @@ page shows you as connected from your last visit (`lib/agents/claude-code.ts`).
    the cause. Then write one proposal per issue (format at the top of
    `scripts/claude-code-queue.ts`) and file it with `propose`. It waits for the owner's yes;
    change nothing. If `earlier` shows a rejected proposal, do not file the same one again.
+   A proposal marked `"byTool": true` is the tool's own (it applies it itself): leave it.
    If you cannot find the cause, tell the owner instead of guessing.
 5. Tell the owner, in Roman Urdu, what was fixed, what failed and what waits for their yes.
+
+Another computer of the owner's needs neither this repository nor the database address: on
+the Automation System page, "Connect a computer" makes a connection code (only its hash is
+kept) and a message to paste into Claude Code there. That computer then works the same queue
+through `/api/claude-code/queue|propose|change` with the code as a Bearer token, and is given
+the same rules with the queue (`remoteRules`). A code can read the queue, file proposals and
+record stages on an approved one; nothing else. Each computer is listed on the card by name
+from its check-ins (this script records the computer's own name).
 
 Hard rules: no change to any website without an approved, unexpired proposal
 (`executed` is refused without one, but the website would already be changed, so check

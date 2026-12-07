@@ -10,7 +10,9 @@ import { INTEGRATIONS, integrationState } from "@/lib/integrations/catalog";
 import { signedInTools } from "@/lib/integrations/oauth-state";
 import { channelStatus } from "@/lib/notifications/channels";
 import { AGENTS, DISPATCH_OWNER, agentStatus } from "@/lib/agents/registry";
-import { claudeCodeStatus, fixQueue, queueCounts } from "@/lib/agents/claude-code";
+import { claudeCodeStatus, computers, fixQueue, queueCounts } from "@/lib/agents/claude-code";
+import { ConnectComputer } from "@/components/automation/connect-computer";
+import { reachableSites } from "@/lib/sites/site-fixer";
 import { prisma } from "@/lib/prisma";
 import { requireSessionOrg } from "@/lib/session-org";
 import { getDataScope } from "@/lib/scope";
@@ -73,7 +75,10 @@ export default async function AutomationSystemPage() {
   });
 
   // Claude Code works from the owner's computer: its status is its last visit to the fix queue.
-  const queue = await fixQueue(organizationId);
+  const queue = await fixQueue(organizationId, new Date(), { light: true });
+  const codeComputers = await computers(organizationId);
+  // Which websites' files sit on the tool's own server: those it can fix with every computer off.
+  const ownReach = await reachableSites(siteOrder);
   const code = claudeCodeStatus(queue.lastCheckIn ? new Date(queue.lastCheckIn) : null);
   const waiting = queueCounts(queue);
 
@@ -220,6 +225,19 @@ export default async function AutomationSystemPage() {
                       <div className="text-base font-semibold text-foreground">{waiting.toVerify}</div>
                       <div className="text-muted">changed, check not passed yet</div>
                     </Link>
+                  </div>
+                ) : null}
+                {isCode ? <ConnectComputer computers={codeComputers} /> : null}
+                {isCode && ownReach.onServer ? (
+                  <div className="mt-3 border-t border-card-border pt-3 text-xs text-muted">
+                    <div className="font-semibold text-foreground">With every computer off</div>
+                    {ownReach.reachable.length > 0 ? (
+                      <p className="mt-1">
+                        The tool itself fixes missing security headers on {ownReach.reachable.length} of {ownReach.total} websites (their files are on its own server): {ownReach.reachable.join(", ")}. It writes the fix, waits for your yes in Review &amp; Approvals, then makes the change, checks the website and puts the old file back if anything goes wrong. Every other fix waits for Claude Code on a computer.
+                      </p>
+                    ) : (
+                      <p className="mt-1">The tool cannot reach any website&apos;s files from its server, so every fix waits for Claude Code on a computer.</p>
+                    )}
                   </div>
                 ) : null}
               </div>

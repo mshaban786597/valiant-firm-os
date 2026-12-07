@@ -1,3 +1,4 @@
+import { autoFixOf } from "@/lib/sites/header-fix";
 import { ApprovalStatus, type ApprovalRequest } from "@prisma/client";
 import { writeAuditLog } from "@/lib/audit";
 import { processDueSends, providerFor, recipientAllowed, startSequence } from "@/lib/outreach/engine";
@@ -71,7 +72,8 @@ export async function decideApproval(input: { organizationId: string; id: string
   } else if (approval.kind === "outreach_email") {
     outcome = await startApprovedOutreach(approval);
   } else if (approval.kind === "fix") {
-    outcome = "Approved — ready to execute";
+    // A fix the tool makes itself is started by the route right after this, and by the scheduler otherwise.
+    outcome = autoFixOf(approval.payload) ? "Approved — the tool makes the change itself within a few minutes" : "Approved — ready to execute";
   } else {
     // A brief from the Content Planner enters the Content Pipeline on a yes; any other request is only marked.
     outcome = (await acceptPlannedBrief(approval)) ?? "Approved";

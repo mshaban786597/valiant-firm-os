@@ -16,6 +16,8 @@ export interface ChangeScope {
   testResults: string;
   rollbackPath: string;
   filesInScope?: string[];
+  /** Set when the tool makes the change itself after approval (lib/sites/site-fixer.ts). */
+  auto?: { kind: string; host: string; file: string; headers: string[] };
 }
 
 export async function proposeChange(input: {

@@ -159,6 +159,7 @@ model Organization {
   leadEvidence             LeadEvidence[]
   leadScreenshots          LeadScreenshot[]
   assistantWatches         AssistantWatch[]
+  agentComputers           AgentComputer[]
   outreachSends            OutreachSend[]
   suppressions             Suppression[]
   outreachReplies          OutreachReply[]
@@ -1867,4 +1868,22 @@ model AssistantWatch {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([organizationId, status])
+}
+
+// A computer of the owner's that works as the tool's Claude Code agent. It
+// holds a connection code of its own; only the code's hash is kept here.
+model AgentComputer {
+  id             String    @id @default(uuid())
+  organizationId String
+  agent          String    @default("claude-code")
+  name           String // the computer's name, e.g. DESKTOP-UP5A59L
+  keyHash        String    @unique
+  createdBy      String?
+  createdAt      DateTime  @default(now())
+  lastSeenAt     DateTime?
+  revokedAt      DateTime?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, agent])
 }

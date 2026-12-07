@@ -175,6 +175,13 @@ run by Hostinger cron jobs on that account, each a single `curl` to a secret-gat
 | 13:10 daily | `/api/cron/sync-gbp` |
 | 13:30 daily | `/api/cron/prospect` |
 
+The `run-monitors` tick also runs the site fixer (telemetry `cron.site-fixes`): for a
+website whose files are on the tool's own hosting account it proposes the missing security
+headers, and after the owner's approval it edits that site's `.htaccess`, loads the home
+page once, re-runs the check and restores the old file on any error. Copies are kept in
+`~/agency-os-backups/`. Nothing is changed without an approved, unexpired proposal.
+`SITE_FILES_DOMAINS_DIR` overrides where the websites are looked for (normally not needed).
+
 The GitHub Actions schedule was removed so there is one scheduler. Environment variables
 live in Hostinger (Node.js > Environment variables); changing `CRON_SECRET` there means
 updating the six cron commands too.

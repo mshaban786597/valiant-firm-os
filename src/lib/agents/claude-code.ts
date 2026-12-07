@@ -1,3 +1,4 @@
+import { autoFixOf } from "@/lib/sites/header-fix";
 import { ApprovalStatus, IncidentStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/audit";
@@ -50,7 +51,7 @@ export function claudeCodeStatus(lastCheckIn: Date | null, now: Date = new Date(
       connected: true,
       label: `Connected · last worked ${day}`,
       variant: "success",
-      servedBy: 'Claude Code on your computer. It works when you open it and say "do the website fixes".',
+      servedBy: 'Claude Code on your computers (listed below). It works when you open it on one of them and say "do the website fixes".',
     };
   }
   return {
@@ -87,6 +88,8 @@ export interface QueueProposal {
   executionStatus: string;
   verificationStatus: string;
   outcome: string | null;
+  /** The tool makes this change itself, on the server. Claude Code leaves it alone. */
+  byTool: boolean;
 }
 
 export interface FixQueue {
@@ -142,6 +145,8 @@ const proposalOf = (a: ApprovalRow): QueueProposal => ({
   executionStatus: a.executionStatus,
   verificationStatus: a.verificationStatus,
   outcome: a.outcome,
+  // The tool's own fix, unless its attempt failed: then the approval still stands and Claude Code may make the same change by hand.
+  byTool: !!autoFixOf(a.payload) && a.executionStatus !== "failed",
 });
 
 /**
@@ -211,8 +216,72 @@ export async function lastCheckIn(organizationId: string): Promise<Date | null> 
 }
 
 /** Record that Claude Code came for its work. This is what "connected" rests on. */
-export async function checkIn(organizationId: string, note: string): Promise<void> {
-  await writeAuditLog({ organizationId, action: CHECKIN_ACTION, entity: "Agent", entityId: "claude-code", meta: { note: note.slice(0, 300) } });
+export async function checkIn(organizationId: string, note: string, computer?: string | null): Promise<void> {
+  const name = (computer ?? "").trim().slice(0, 60);
+  await writeAuditLog({ organizationId, action: CHECKIN_ACTION, entity: "Agent", entityId: "claude-code", meta: { note: note.slice(0, 300), ...(name ? { computer: name } : {}) } });
+}
+
+/** One of the owner's computers that works, or may work, as Claude Code. */
+export interface ComputerRow {
+  /** The connection's id, or null for a computer that works from the repository itself and needs no code. */
+  id: string | null;
+  name: string;
+  /** The day it last came for its work, or null when it never has. */
+  lastWorked: string | null;
+  /** The day its connection code was made. */
+  addedOn: string | null;
+  connected: boolean;
+}
+
+/** The computers with a connection code, and those seen at the queue, as one list: connected ones first. */
+export function mergeComputers(
+  keys: { id: string; name: string; createdAt: Date }[],
+  seen: { computer: string; at: Date }[],
+  now: Date = new Date(),
+  /** Computers the owner removed, and when: what they did before that no longer shows. */
+  removed: { name: string; at: Date }[] = [],
+): ComputerRow[] {
+  const gone: Record<string, Date> = {};
+  for (const r of removed) {
+    const k = r.name.trim().toLowerCase();
+    if (!gone[k] || r.at > gone[k]!) gone[k] = r.at;
+  }
+  const last: Record<string, { name: string; at: Date }> = {};
+  for (const s of seen) {
+    const k = s.computer.trim().toLowerCase();
+    if (!k || (gone[k] && s.at <= gone[k]!)) continue;
+    if (!last[k] || s.at > last[k]!.at) last[k] = { name: s.computer.trim(), at: s.at };
+  }
+  const row = (id: string | null, name: string, addedOn: Date | null): ComputerRow => {
+    const at = last[name.trim().toLowerCase()]?.at ?? null;
+    return { id, name, lastWorked: at ? at.toISOString().slice(0, 10) : null, addedOn: addedOn ? addedOn.toISOString().slice(0, 10) : null, connected: !!at && now.getTime() - at.getTime() <= CONNECTED_FOR_DAYS * DAY };
+  };
+  const withCode = new Set(keys.map((k) => k.name.trim().toLowerCase()));
+  const rows = [...keys.map((k) => row(k.id, k.name, k.createdAt)), ...Object.entries(last).filter(([k]) => !withCode.has(k)).map(([, v]) => row(null, v.name, null))];
+  return rows.sort((a, b) => Number(b.connected) - Number(a.connected) || (b.lastWorked ?? "").localeCompare(a.lastWorked ?? "") || a.name.localeCompare(b.name));
+}
+
+/** The owner's computers for the Claude Code card. */
+export async function computers(organizationId: string, now: Date = new Date()): Promise<ComputerRow[]> {
+  const [keys, visits] = await Promise.all([
+    prisma.agentComputer.findMany({ where: { organizationId, agent: "claude-code" }, select: { id: true, name: true, createdAt: true, revokedAt: true }, orderBy: { createdAt: "asc" }, take: 200 }),
+    prisma.auditLog.findMany({
+      where: { organizationId, action: CHECKIN_ACTION, createdAt: { gte: new Date(now.getTime() - 90 * DAY) } },
+      select: { createdAt: true, meta: true },
+      orderBy: { createdAt: "desc" },
+      take: 300,
+    }),
+  ]);
+  const seen = visits.flatMap((v) => {
+    const computer = ((v.meta ?? {}) as { computer?: unknown }).computer;
+    return typeof computer === "string" && computer.trim() ? [{ computer, at: v.createdAt }] : [];
+  });
+  return mergeComputers(
+    keys.filter((k) => !k.revokedAt),
+    seen,
+    now,
+    keys.flatMap((k) => (k.revokedAt ? [{ name: k.name, at: k.revokedAt }] : [])),
+  );
 }
 
 /** Everything Claude Code has to do, read from the database. */
@@ -235,15 +304,14 @@ export async function fixQueue(organizationId: string, now: Date = new Date(), o
   const taskIds = incidents.map((i) => i.taskId).filter((t): t is string => !!t);
   const tasks = taskIds.length ? await prisma.task.findMany({ where: { organizationId, id: { in: taskIds } }, select: { id: true, description: true } }) : [];
   const note = Object.fromEntries(tasks.map((t) => [t.id, t.description]));
-  const last = await Promise.all(
-    incidents.map((i) =>
-      i.monitorId
-        ? prisma.monitorCheck.findFirst({ where: { monitorId: i.monitorId }, orderBy: { observedAt: "desc" }, select: { detail: true } })
-        : Promise.resolve(null),
-    ),
-  );
+  // Each check's newest result, in one query: one query per issue would take the whole connection pool.
+  const monitorIds = [...new Set(incidents.map((i) => i.monitorId).filter((m): m is string => !!m))];
+  const checks = monitorIds.length
+    ? await prisma.monitorCheck.findMany({ where: { monitorId: { in: monitorIds } }, orderBy: { observedAt: "desc" }, distinct: ["monitorId"], select: { monitorId: true, detail: true } })
+    : [];
+  const last = Object.fromEntries(checks.map((c) => [c.monitorId, c.detail]));
   return sortQueue(
-    incidents.map((i, n) => ({ ...i, task: i.taskId ? { description: note[i.taskId] ?? null } : null, lastResult: last[n]?.detail ?? null })),
+    incidents.map((i) => ({ ...i, task: i.taskId ? { description: note[i.taskId] ?? null } : null, lastResult: (i.monitorId ? last[i.monitorId] : null) ?? null })),
     approvals,
     seen,
     now,

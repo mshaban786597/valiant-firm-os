@@ -9,6 +9,7 @@ import { draftDueMonthlyReports } from "@/lib/reports/draft-due";
 import { EMPTY_TICK, runTeamTick, tickLine } from "@/lib/team/tick";
 import { prospectLine, prospectTick } from "@/lib/team/prospect-work";
 import { settleWatches, watchLine } from "@/lib/team/watches";
+import { fixerLine, siteFixerTick } from "@/lib/sites/site-fixer";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -107,6 +108,9 @@ export async function GET(req: Request) {
     // Reports the owner asked for "when final" go out first: that takes a second.
     const sent = watchLine(await settleWatches().catch(() => ({ sent: 0, waiting: 0 })));
     if (sent) await telemetry.info({ source: "cron.report-requests", message: sent });
+    // Website fixes the tool makes itself: approved ones are made, and new ones are proposed for approval.
+    const fixes = fixerLine(await siteFixerTick().catch(() => ({ proposed: 0, applied: 0, failed: 0 })));
+    if (fixes) await telemetry.info({ source: "cron.site-fixes", message: fixes });
     const line = prospectLine(await prospectTick());
     if (line) await telemetry.info({ source: "cron.prospects", message: line });
   });

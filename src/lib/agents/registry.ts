@@ -83,7 +83,7 @@ export const AGENTS: AgentDefinition[] = [
     permissions: ["approval.request", "approval.decide (human only)"],
     tools: ["The website's files on your computer", "Hostinger connection", "npm run cc:queue"],
     budget: "Changes a website only on an approved, unexpired proposal, and only the files it names",
-    fallbackWorker: "Claude Code on your computer (src/lib/agents/claude-code.ts); it cannot run on the server",
+    fallbackWorker: "Claude Code on your computer (src/lib/agents/claude-code.ts). With every computer off, the tool itself makes one kind of fix after your yes: missing security headers on websites whose files are on its own server (src/lib/sites/site-fixer.ts)",
     logNames: [],
   },
   {
