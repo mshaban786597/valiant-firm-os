@@ -24,6 +24,9 @@ import { decidePlanOption, type PlanOutput } from "@/lib/team/content-planner";
 import { pickLead } from "@/lib/team/dispatch";
 import { draftForLead, findProspects, type Background } from "@/lib/team/prospect-work";
 import { settleTask } from "@/lib/team/task-check";
+import { cleanMonth, monthLabel, STATUS_PLAIN } from "@/lib/reports/monthly-file";
+import { REPORT_TRANSITIONS } from "@/lib/status";
+import { settleWatches } from "@/lib/team/watches";
 
 /**
  * The Assistant's actions, with the database: turning what Claude understood
@@ -44,6 +47,7 @@ const NEEDS: Record<PendingData["kind"], Action> = {
   draft_outreach: "approval.request",
   pick_content: "task.write",
   find_prospects: "lead.write",
+  set_report_status: "report.write",
 };
 const NOT_ALLOWED: Record<PendingData["kind"], string> = {
   record_payment: "Your role cannot record payments.",
@@ -54,6 +58,7 @@ const NOT_ALLOWED: Record<PendingData["kind"], string> = {
   draft_outreach: "Your role cannot ask for an outreach draft.",
   pick_content: "Your role cannot add content to the pipeline.",
   find_prospects: "Your role cannot add leads.",
+  set_report_status: "Your role cannot change a report.",
 };
 
 export type Prepared = { ok: true; pending: PendingAction } | { ok: false; problem: string };
@@ -84,7 +89,7 @@ async function openInvoices(organizationId: string, clientId: string): Promise<O
  */
 export async function prepareAction(organizationId: string, raw: RawAction, user: { id: string | null; role: string | null | undefined }, now: Date = new Date()): Promise<Prepared | null> {
   // A report, the brief and an agent told to work are started at once (ask.ts); they are not proposals.
-  if (raw.type === "none" || raw.type === "send_report" || raw.type === "send_brief" || raw.type === "run_agent") return null;
+  if (raw.type === "none" || raw.type === "send_report" || raw.type === "send_brief" || raw.type === "run_agent" || raw.type === "watch_report") return null;
   if (!can(user.role, NEEDS[raw.type])) return { ok: false, problem: NOT_ALLOWED[raw.type] };
   const base = { status: "pending" as const, expiresAt: new Date(now.getTime() + PENDING_MINUTES * 60_000).toISOString(), askedBy: user.id };
 
@@ -203,6 +208,37 @@ export async function prepareAction(organizationId: string, raw: RawAction, user
   const found = matchClient(raw.client, clients);
   if ("problem" in found) return { ok: false, problem: found.problem };
   const client = found.client;
+
+  if (raw.type === "set_report_status") {
+    const wanted = cleanMonth(raw.month);
+    const report = await prisma.report.findFirst({
+      where: { organizationId, clientId: client.id, isDemo: false, kind: "monthly", ...(wanted ? { month: wanted } : {}) },
+      orderBy: [{ month: "desc" }, { version: "desc" }],
+      select: { id: true, month: true, status: true },
+    });
+    if (!report) return { ok: false, problem: `${client.businessName} has no monthly report${wanted ? ` for ${monthLabel(wanted)}` : ""} in the tool yet.` };
+    const to = raw.report_status;
+    if (report.status === to) return { ok: false, problem: `${client.businessName}'s report for ${monthLabel(report.month)} is already ${STATUS_PLAIN[to]!.toLowerCase()}.` };
+    if (!REPORT_TRANSITIONS[report.status].includes(to)) {
+      return {
+        ok: false,
+        problem:
+          report.status === "Sent"
+            ? `${client.businessName}'s report for ${monthLabel(report.month)} was already sent to the client, so it can no longer be changed.`
+            : `${client.businessName}'s report for ${monthLabel(report.month)} is a draft. It is marked final first, and sent to the client after that.`,
+      };
+    }
+    return {
+      ok: true,
+      pending: {
+        ...base,
+        data: { kind: "set_report_status", reportId: report.id, client: client.businessName, month: report.month, from: report.status, to },
+        title: `Change ${client.businessName}'s report for ${monthLabel(report.month)}`,
+        lines: [`Now: ${STATUS_PLAIN[report.status]}`, `Becomes: ${STATUS_PLAIN[to]}`],
+        warning: to === "Sent" ? "A report marked as sent is shown to the client in their portal, and cannot be changed afterwards." : to === "QA" ? "Final means checked. It is not shown to the client until it is marked as sent." : null,
+      },
+    };
+  }
 
   if (raw.type === "pick_content") {
     const run = await prisma.agentRun.findFirst({
@@ -409,6 +445,22 @@ export async function decideAction(organizationId: string, runId: string, decisi
     const drafted = await draftForLead(organizationId, d.leadId, user.id, now);
     await settle(drafted.ok ? "done" : "cancelled", drafted.message);
     return { ok: drafted.ok, message: drafted.message, ...(drafted.background ? { background: drafted.background } : {}) };
+  }
+
+  if (d.kind === "set_report_status") {
+    // Only from the status it was shown with: someone may have changed it since.
+    const changed = await prisma.report.updateMany({ where: { id: d.reportId, organizationId, status: d.from as "Draft" | "QA" | "Sent" }, data: { status: d.to } });
+    if (changed.count === 0) {
+      const text = "That report was changed by someone else in the meantime. Ask again to see where it stands.";
+      await settle("cancelled", text);
+      return { ok: false, message: text };
+    }
+    await writeAuditLog({ organizationId, userId: user.id, action: "report.update", entity: "Report", entityId: d.reportId, meta: { runId: run.id, via: "assistant", from: d.from, to: d.to } });
+    // A report the owner asked to be sent "when final" goes out now, not on the next tick.
+    const watch = d.to === "Draft" ? { sent: 0 } : await settleWatches(now, organizationId).catch(() => ({ sent: 0 }));
+    const text = `${d.client}'s report for ${monthLabel(d.month)} is now: ${STATUS_PLAIN[d.to]!.toLowerCase()}.${watch.sent > 0 ? " The file was sent to you, as you had asked." : ""}`;
+    await settle("done", text);
+    return { ok: true, message: text };
   }
 
   if (d.kind === "find_prospects") {

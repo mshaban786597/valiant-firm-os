@@ -158,6 +158,7 @@ model Organization {
   incidents                Incident[]
   leadEvidence             LeadEvidence[]
   leadScreenshots          LeadScreenshot[]
+  assistantWatches         AssistantWatch[]
   outreachSends            OutreachSend[]
   suppressions             Suppression[]
   outreachReplies          OutreachReply[]
@@ -1844,4 +1845,26 @@ model LeadScreenshot {
 
   @@unique([leadId, view])
   @@index([organizationId])
+}
+
+/// A standing request the owner gave the Assistant: "send me this client's
+/// report when it is final". The scheduler settles it; it only ever sends a
+/// file to the owner's own channels.
+model AssistantWatch {
+  id             String    @id @default(uuid())
+  organizationId String
+  kind           String // report_final
+  clientId       String?
+  subject        String // the month, YYYY-MM
+  deliver        String    @default("both") // telegram | email | both
+  status         String    @default("waiting") // waiting | sending | done | failed | expired
+  attempts       Int       @default(0)
+  outcome        String?
+  requestedBy    String?
+  createdAt      DateTime  @default(now())
+  doneAt         DateTime?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, status])
 }

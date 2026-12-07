@@ -23,6 +23,8 @@ export interface PdfSection {
   rows: string[][];
   /** Shown instead of the table when there are no rows. */
   emptyText?: string;
+  /** Running text: each row is one line across the page, with no column headings, rules or count. */
+  text?: boolean;
 }
 
 export interface PdfDocument {
@@ -93,6 +95,34 @@ export function fitText(text: string, width: number, size: number, bold = false)
 
 const n = (v: number) => (Math.round(v * 100) / 100).toString();
 
+/**
+ * Text broken into lines that fit a width, for a section of running text. A
+ * blank line in the text stays a blank line; a word longer than the line is cut.
+ */
+export function wrapLines(text: string, width: number, size = TABLE_SIZE): string[] {
+  const lines: string[] = [];
+  for (const paragraph of text.replace(/\r/g, "").split("\n")) {
+    const words = paragraph.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) {
+      if (lines.length && lines[lines.length - 1] !== "") lines.push("");
+      continue;
+    }
+    let line = "";
+    for (const word of words) {
+      const next = line ? `${line} ${word}` : word;
+      if (textWidth(next, size) <= width) {
+        line = next;
+      } else {
+        if (line) lines.push(line);
+        line = textWidth(word, size) <= width ? word : fitText(word, width, size);
+      }
+    }
+    if (line) lines.push(line);
+  }
+  while (lines.length && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
 class Page {
   ops: string[] = [];
   text(value: string, x: number, y: number, size: number, bold = false, gray = 0) {
@@ -148,7 +178,7 @@ function layout(doc: PdfDocument): Page[] {
 
     // Keep the heading, the column headings and at least one row together.
     if (y - (25 + ROW_H * 2) < bottom) newPage();
-    heading(` (${section.rows.length.toLocaleString("en-US")})`);
+    heading(section.text ? "" : ` (${section.rows.length.toLocaleString("en-US")})`);
 
     if (section.rows.length === 0) {
       y -= 13;
@@ -156,12 +186,12 @@ function layout(doc: PdfDocument): Page[] {
       y -= 4;
       continue;
     }
-    header();
+    if (!section.text) header();
     for (const row of section.rows) {
       if (y - ROW_H < bottom) {
         newPage();
         heading(" (continued)");
-        header();
+        if (!section.text) header();
       }
       y -= ROW_H;
       let x = MARGIN;
@@ -171,7 +201,7 @@ function layout(doc: PdfDocument): Page[] {
         if (value) page.text(value, tx, y + 4.5, TABLE_SIZE);
         x += c.width;
       });
-      page.line(MARGIN, y, MARGIN + tableW, 0.85);
+      if (!section.text) page.line(MARGIN, y, MARGIN + tableW, 0.85);
     }
     y -= 4;
   }

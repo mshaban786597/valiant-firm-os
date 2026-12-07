@@ -435,7 +435,7 @@ export function AskTeam({ compact = false }: { compact?: boolean }) {
         </div>
       ) : compact ? null : (
         <p className="mt-3 text-xs text-muted">
-          It answers from what the tool holds right now. Ask for a report (&quot;slow websites ki PDF bhejo&quot;) and it sends the file to your Telegram or email.
+          It answers from what the tool holds right now. Ask for a report (&quot;slow websites ki PDF bhejo&quot;, &quot;Polar ki report jab final ho mujhe dena&quot;) and it sends the file to your Telegram or email.
           Tell it a client paid, a task is done, or to add a task or a lead, and it shows what it understood and saves only when you confirm.
         </p>
       )}

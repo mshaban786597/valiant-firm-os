@@ -10,6 +10,7 @@ import { INTEGRATIONS, integrationState } from "@/lib/integrations/catalog";
 import { signedInTools } from "@/lib/integrations/oauth-state";
 import { channelStatus } from "@/lib/notifications/channels";
 import { AGENTS, DISPATCH_OWNER, agentStatus } from "@/lib/agents/registry";
+import { claudeCodeStatus, fixQueue, queueCounts } from "@/lib/agents/claude-code";
 import { prisma } from "@/lib/prisma";
 import { requireSessionOrg } from "@/lib/session-org";
 import { getDataScope } from "@/lib/scope";
@@ -70,6 +71,11 @@ export default async function AutomationSystemPage() {
     if (m.lastStatus === "fail") s.fail++;
     if (m.lastCheckAt && (!s.lastCheckAt || m.lastCheckAt > s.lastCheckAt)) s.lastCheckAt = m.lastCheckAt;
   });
+
+  // Claude Code works from the owner's computer: its status is its last visit to the fix queue.
+  const queue = await fixQueue(organizationId);
+  const code = claudeCodeStatus(queue.lastCheckIn ? new Date(queue.lastCheckIn) : null);
+  const waiting = queueCounts(queue);
 
   const signedIn = await signedInTools(organizationId);
   const connectedTools = INTEGRATIONS.filter((t) => integrationState(t, process.env, signedIn) === "connected").length;
@@ -175,7 +181,11 @@ export default async function AutomationSystemPage() {
         </div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
           {AGENTS.map((a) => {
-            const st = agentStatus(a);
+            const isCode = a.id === "claude-code";
+            const st = isCode ? { runtimeConnected: code.connected, servedBy: code.servedBy } : agentStatus(a);
+            const badge = isCode
+              ? { label: code.label, variant: code.variant }
+              : { label: st.runtimeConnected ? "Runtime connected" : "Runtime not connected", variant: st.runtimeConnected ? ("success" as const) : ("neutral" as const) };
             return (
               <div key={a.id} className="rounded-xl border border-card-border bg-card p-4 shadow-card">
                 <div className="flex items-start justify-between gap-2">
@@ -183,10 +193,7 @@ export default async function AutomationSystemPage() {
                     <div className="font-semibold">{a.name}</div>
                     <div className="text-xs text-muted">{a.role}</div>
                   </div>
-                  <StatusBadge
-                    label={st.runtimeConnected ? "Runtime connected" : "Runtime not connected"}
-                    variant={st.runtimeConnected ? "success" : "neutral"}
-                  />
+                  <StatusBadge label={badge.label} variant={badge.variant} />
                 </div>
                 <dl className="mt-3 space-y-1 text-xs text-muted">
                   <div><dt className="inline font-semibold">Served by: </dt><dd className="inline">{st.servedBy}</dd></div>
@@ -195,6 +202,26 @@ export default async function AutomationSystemPage() {
                   <div><dt className="inline font-semibold">Evidence: </dt><dd className="inline">{a.evidence}</dd></div>
                   <div><dt className="inline font-semibold">Budget: </dt><dd className="inline">{a.budget}</dd></div>
                 </dl>
+                {isCode ? (
+                  <div className="mt-3 grid grid-cols-2 gap-2 border-t border-card-border pt-3 text-xs">
+                    <Link href="/monitoring" className="rounded-lg border border-card-border bg-background/40 p-2 hover:border-valiant/40">
+                      <div className="text-base font-semibold text-foreground">{waiting.toPlan}</div>
+                      <div className="text-muted">open issues with no fix written yet</div>
+                    </Link>
+                    <Link href="/approvals" className="rounded-lg border border-card-border bg-background/40 p-2 hover:border-valiant/40">
+                      <div className="text-base font-semibold text-foreground">{waiting.waitingForApproval}</div>
+                      <div className="text-muted">fixes waiting for your yes</div>
+                    </Link>
+                    <Link href="/approvals" className="rounded-lg border border-card-border bg-background/40 p-2 hover:border-valiant/40">
+                      <div className="text-base font-semibold text-foreground">{waiting.toApply}</div>
+                      <div className="text-muted">approved, waiting for Claude Code</div>
+                    </Link>
+                    <Link href="/approvals" className="rounded-lg border border-card-border bg-background/40 p-2 hover:border-valiant/40">
+                      <div className="text-base font-semibold text-foreground">{waiting.toVerify}</div>
+                      <div className="text-muted">changed, check not passed yet</div>
+                    </Link>
+                  </div>
+                ) : null}
               </div>
             );
           })}

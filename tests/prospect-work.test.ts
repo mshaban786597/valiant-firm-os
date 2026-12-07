@@ -321,7 +321,7 @@ describe("the Assistant putting an agent to work", () => {
     expect(await startAgent("org1", act({ agent: "researcher" }), { id: "u2", role: "VIEWER" }, now)).toMatchObject({ status: "not_allowed" });
     expect(await startAgent("org1", act({ agent: "accountant" }), founder, now)).toMatchObject({ status: "problem", detail: expect.stringContaining("Which one?") });
     expect(researcher.runResearcher).not.toHaveBeenCalled();
-    expect(RUNNABLE_AGENTS).toEqual(["researcher", "email_writer", "seo_analyst", "client_health", "content_planner", "site_technician", "team"]);
+    expect(RUNNABLE_AGENTS).toEqual(["researcher", "email_writer", "seo_analyst", "client_health", "content_planner", "report_writer", "site_technician", "team"]);
   });
 
   it("starts the Researcher on the waiting leads, or says that nothing is waiting", async () => {

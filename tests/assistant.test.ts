@@ -23,8 +23,13 @@ const daily = vi.hoisted(() => ({ reviewOpenWork: vi.fn(), gatherBriefFacts: vi.
 const prospects = vi.hoisted(() => ({
   gatherProspectFacts: vi.fn(async () => ({ prospects: { waitingForReview: 0, waitingForEmail: 0, reviewedTotal: 0, outreachDraftsWaiting: 0, latestReviews: [] }, team: [] })),
 }));
+const office = vi.hoisted(() => {
+  const none = { monthlyReports: [], reportsToSendWhenFinal: [], websiteFixes: { claudeCode: "Not connected yet", openIssuesWithNoFixWritten: 0, fixesWaitingForYourYes: [], approvedWaitingForClaudeCode: [], changedButCheckNotPassedYet: [] } };
+  return { NO_OFFICE_FACTS: none, gatherOfficeFacts: vi.fn(async () => none) };
+});
 
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
+vi.mock("@/lib/team/office-facts", () => office);
 vi.mock("@/lib/ai/llm-json", () => ai);
 vi.mock("@/lib/team/daily", () => daily);
 vi.mock("@/lib/team/prospect-facts", () => prospects);
@@ -103,6 +108,9 @@ const facts: AssistantFacts = {
   leads: { total: 29, notScored: 0, best: [{ business: "Acme Roofing", score: 82, status: "Scored" }] },
   prospects: { waitingForReview: 4, waitingForEmail: 1, reviewedTotal: 25, outreachDraftsWaiting: 17, latestReviews: [{ business: "Acme Roofing", reviewedOn: "2026-12-06", design: "Dated", speedOnPhone: 36, mainProblems: ["The home page is slow on a phone"], emailFound: true }] },
   team: [{ agent: "Account Manager", lastWorkedOn: "2026-12-06", lastDid: "17 approvals are waiting." }],
+  monthlyReports: [{ client: "Polar Insulation", month: "November 2026", status: "Draft, not checked yet" }],
+  reportsToSendWhenFinal: [],
+  websiteFixes: { claudeCode: "Connected · last worked 2026-12-06", openIssuesWithNoFixWritten: 1, fixesWaitingForYourYes: [], approvedWaitingForClaudeCode: [], changedButCheckNotPassedYet: [] },
 };
 
 describe("Assistant: languages", () => {

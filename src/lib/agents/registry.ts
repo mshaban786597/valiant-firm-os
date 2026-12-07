@@ -3,6 +3,8 @@
  * work; each agent declares its role, contract, permissions, budget and the
  * existing worker that serves the capability when its named runtime is not
  * connected. Runtime status is derived from the environment, never assumed.
+ * Claude Code is the exception: it has no address to point at, so its status
+ * comes from its last visit to the fix queue (lib/agents/claude-code.ts).
  */
 type Env = Record<string, string | undefined>;
 
@@ -75,13 +77,13 @@ export const AGENTS: AgentDefinition[] = [
     name: "Claude Code",
     role: "Scoped fixes and verification",
     runtimeEnv: null,
-    input: "Approved change proposal (site, environment, artifact version, files in scope)",
-    output: "Staged patch + test results; execution and verification recorded on the proposal",
-    evidence: "Approval record, audit log (change.*), re-run of the original check",
+    input: "Open website issues, and the fix proposals you approved",
+    output: "A fix proposal for each issue; then the approved change on the website, recorded with the re-run of the check",
+    evidence: "Approval record, audit log (change.*, claude_code.checkin), re-run of the original check",
     permissions: ["approval.request", "approval.decide (human only)"],
-    tools: ["Isolated git branch", "repo test commands"],
-    budget: "Runs only on an approved, unexpired proposal",
-    fallbackWorker: "Operator-run session; nothing executes inside the app without approval",
+    tools: ["The website's files on your computer", "Hostinger connection", "npm run cc:queue"],
+    budget: "Changes a website only on an approved, unexpired proposal, and only the files it names",
+    fallbackWorker: "Claude Code on your computer (src/lib/agents/claude-code.ts); it cannot run on the server",
     logNames: [],
   },
   {

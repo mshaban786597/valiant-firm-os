@@ -32,6 +32,8 @@ import type { PlanOutput } from "@/lib/team/content-planner";
 import { gatherBriefFacts, reviewOpenWork, runAccountManager, runTeamLead } from "@/lib/team/daily";
 import { AGENT_SAID, startAgent } from "@/lib/team/dispatch";
 import { gatherProspectFacts } from "@/lib/team/prospect-facts";
+import { gatherOfficeFacts } from "@/lib/team/office-facts";
+import { reportWhenFinal } from "@/lib/team/watches";
 import type { Background } from "@/lib/team/prospect-work";
 import { can } from "@/lib/permissions";
 import { teamAgent } from "@/lib/team/roster";
@@ -47,7 +49,7 @@ export async function gatherAssistantFacts(organizationId: string, now: Date = n
   const today = await gatherBriefFacts(organizationId, review, now);
   const open = { in: [IncidentStatus.OPEN, IncidentStatus.ACKNOWLEDGED] };
 
-  const [clients, sites, gsc, ga4, tasks, tasksTotal, approvals, approvalsTotal, drafts, incidents, leadsBest, runs, invoices, invoicesEver, speeds, prospects] = await Promise.all([
+  const [clients, sites, gsc, ga4, tasks, tasksTotal, approvals, approvalsTotal, drafts, incidents, leadsBest, runs, invoices, invoicesEver, speeds, prospects, office] = await Promise.all([
     prisma.client.findMany({ where: { organizationId, isDemo: false }, select: { id: true, businessName: true, status: true, monthlyValue: true }, orderBy: { businessName: "asc" } }),
     prisma.site.findMany({ where: { organizationId, clientId: { not: null } }, select: { clientId: true, domain: true } }),
     prisma.gscProperty.findMany({ where: { organizationId, clientId: { not: null }, dataSource: "live", disconnectedAt: null }, select: { id: true, clientId: true, siteUrl: true, clicks28d: true, periodEnd: true } }),
@@ -90,6 +92,7 @@ export async function gatherAssistantFacts(organizationId: string, now: Date = n
     prisma.invoice.count({ where: { organizationId } }),
     siteSpeeds(organizationId),
     gatherProspectFacts(organizationId),
+    gatherOfficeFacts(organizationId, now),
   ]);
 
   // The searches each site was shown for most, from the last synced 28 days.
@@ -175,6 +178,9 @@ export async function gatherAssistantFacts(organizationId: string, now: Date = n
       best: leadsBest.map((l) => ({ business: l.businessName, score: l.leadScore ?? 0, status: l.status })),
     },
     prospects: prospects.prospects,
+    monthlyReports: office.monthlyReports,
+    reportsToSendWhenFinal: office.reportsToSendWhenFinal,
+    websiteFixes: office.websiteFixes,
     team: [
       ...["seo_analyst", "team_lead", "account_manager", "report_writer", "sales_agent", "site_technician", "content_planner", "client_health", "task_checker"].flatMap((id) => {
         const last = latestBy(id);
@@ -214,7 +220,7 @@ export interface AskResult {
   /** Something the Assistant understood it should add, waiting for the owner's yes. */
   pending?: Pick<PendingAction, "title" | "lines" | "warning"> | null;
   /** A report it made, for the app to offer as a download. */
-  file?: { kind: string; format: ReportFormat; client: string; name: string } | null;
+  file?: { kind: string; format: ReportFormat; client: string; name: string; month?: string } | null;
   /** An agent it put to work: the caller runs this after it has answered. */
   background?: Background;
 }
@@ -245,7 +251,7 @@ type SentReport = { ok: true; outcome: string; file: NonNullable<AskResult["file
  */
 async function sendReport(organizationId: string, raw: RawAction, mode: ActionMode, language: AnswerLanguage, now: Date): Promise<SentReport> {
   if (!isReportKind(raw.report)) return { ok: false, problem: `I can send these reports: ${Object.values(REPORT_LABEL).join(", ")}. Which one do you want?` };
-  const loaded = await loadReport(organizationId, raw.report, raw.client, now);
+  const loaded = await loadReport(organizationId, raw.report, raw.client, now, raw.month);
   if (!loaded.ok) return { ok: false, problem: loaded.problem };
   const file = reportFile(loaded.table, raw.format, ownerDay(now));
   // In Telegram the file always comes back into the chat; in the app "here" means the download button alone.
@@ -254,8 +260,9 @@ async function sendReport(organizationId: string, raw: RawAction, mode: ActionMo
   return {
     ok: true,
     delivered,
-    file: { kind: raw.report, format: raw.format, client: raw.client.trim(), name: file.name },
-    outcome: reportOutcome(language, { label: REPORT_LABEL[raw.report], count: loaded.table.count, format: raw.format, ...delivered, downloadHere: mode === "app" }),
+    file: { kind: raw.report, format: raw.format, client: raw.client.trim(), name: file.name, ...(raw.report === "monthly_report" && raw.month.trim() ? { month: raw.month.trim() } : {}) },
+    // A monthly report is one document, not a list: it is named by its title, and its lines are not counted.
+    outcome: reportOutcome(language, { label: raw.report === "monthly_report" ? loaded.table.title : REPORT_LABEL[raw.report], count: raw.report === "monthly_report" ? null : loaded.table.count, format: raw.format, ...delivered, downloadHere: mode === "app" }),
   };
 }
 
@@ -301,15 +308,17 @@ export async function answerQuestion(input: AskInput): Promise<AskResult> {
   const pendingAction = prepared?.ok ? prepared.pending : null;
   // A report is made and sent now: it reads data and goes only to the owner's own channels.
   const report = mode !== "none" && raw.type === "send_report" ? await sendReport(input.organizationId, raw, mode, saidIn, now) : null;
+  // "Send it when it is final": a final report goes now, a draft goes now and is remembered, a missing one is waited for.
+  const watch = mode !== "none" && raw.type === "watch_report" ? await reportWhenFinal(input.organizationId, raw, saidIn, now, input.actor?.id ?? null, [question, ...(input.history ?? []).map((h) => h.question)]) : null;
   // An agent told to work starts now and goes on after the answer: what it writes stays in the tool.
   const agent = mode === "app" && raw.type === "run_agent" ? await startAgent(input.organizationId, raw, input.actor!, now) : null;
-  const problem = prepared && !prepared.ok ? prepared.problem : report && !report.ok ? report.problem : agent?.status === "problem" ? agent.detail : null;
+  const problem = prepared && !prepared.ok ? prepared.problem : report && !report.ok ? report.problem : watch && !watch.ok ? watch.problem : agent?.status === "problem" ? agent.detail : null;
   // The brief, too, is sent now: to the owner's own alert channels, like the button on the AI Team page.
   const brief = mode === "app" && raw.type === "send_brief" ? await sendBriefNow(input.organizationId, input.actor!.role, now) : null;
 
   const agentSaid = agent && agent.status !== "problem" ? `${agent.status === "started" || agent.status === "drafted" ? `${said} ` : ""}${AGENT_SAID[agent.status][saidIn]}` : null;
-  const answer = problem ?? (report?.ok ? `${said} ${report.outcome}` : brief ? `${brief === "sent" ? `${said} ` : ""}${BRIEF_SAID[brief][saidIn]}` : agentSaid ?? said);
-  const language = problem ? "english" : saidIn;
+  const answer = problem ?? (report?.ok ? `${said} ${report.outcome}` : watch?.ok ? watch.outcome : brief ? `${brief === "sent" ? `${said} ` : ""}${BRIEF_SAID[brief][saidIn]}` : agentSaid ?? said);
+  const language = problem && !(watch && !watch.ok && watch.localized) ? "english" : saidIn;
 
   const runId = await saveAgentRun({
     organizationId: input.organizationId,
@@ -317,7 +326,7 @@ export async function answerQuestion(input: AskInput): Promise<AskResult> {
     period: input.dedupeKey ?? null,
     provider,
     headline: question.slice(0, 200),
-    output: { question, answer, language, channel: input.channel, style, ...(pendingAction ? { pendingAction } : {}), ...(report?.ok ? { report: { ...report.file, delivered: report.delivered } } : {}), ...(brief ? { brief } : {}), ...(agent ? { agentRun: { agent: raw.agent, status: agent.status, detail: agent.detail } } : {}) },
+    output: { question, answer, language, channel: input.channel, style, ...(pendingAction ? { pendingAction } : {}), ...(report?.ok ? { report: { ...report.file, delivered: report.delivered } } : {}), ...(brief ? { brief } : {}), ...(watch?.ok ? { watch: { client: watch.client, month: watch.month, state: watch.state, delivered: watch.delivered } } : watch ? { watch: { understood: raw.client, state: "asked_which_client" } } : {}), ...(agent ? { agentRun: { agent: raw.agent, status: agent.status, detail: agent.detail } } : {}) },
     tokensUsed: ai?.tokensUsed,
     costEstimate: ai?.costEstimate,
   });
@@ -336,5 +345,5 @@ export async function answerQuestion(input: AskInput): Promise<AskResult> {
 
   // Without its stored record a proposal could not be confirmed, so it is not offered.
   const pending = pendingAction && runId ? { title: pendingAction.title, lines: pendingAction.lines, warning: pendingAction.warning } : null;
-  return { answer, language, provider, runId, pending, file: report?.ok && mode === "app" ? report.file : null, ...(agent?.background ? { background: agent.background } : {}) };
+  return { answer, language, provider, runId, pending, file: mode !== "app" ? null : report?.ok ? report.file : watch?.ok ? watch.file : null, ...(agent?.background ? { background: agent.background } : {}) };
 }

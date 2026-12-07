@@ -1,3 +1,4 @@
+import { cleanMonth, monthLabel, monthlyReportTable } from "@/lib/reports/monthly-file";
 import { ApprovalStatus, IncidentStatus, MonitorType, TaskStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { matchClient } from "@/lib/team/actions";
@@ -45,9 +46,10 @@ export async function siteSpeeds(organizationId: string, clientId?: string) {
  * Build one report. `clientName` narrows it to a client when the owner named
  * one; a name that matches no client, or more than one, is not guessed.
  */
-export async function loadReport(organizationId: string, kind: ReportKind, clientName: string, now: Date = new Date()): Promise<LoadedReport> {
+export async function loadReport(organizationId: string, kind: ReportKind, clientName: string, now: Date = new Date(), month = ""): Promise<LoadedReport> {
   let client: { id: string; businessName: string } | null = null;
-  if (clientName.trim()) {
+  // A monthly report is always one client's: with no name, the owner is asked which.
+  if (clientName.trim() || kind === "monthly_report") {
     const clients = await prisma.client.findMany({ where: { organizationId, isDemo: false }, select: { id: true, businessName: true } });
     const found = matchClient(clientName, clients);
     if ("problem" in found) return { ok: false, problem: found.problem };
@@ -61,6 +63,21 @@ export async function loadReport(organizationId: string, kind: ReportKind, clien
     table: { kind, title: `${title}${scope}`, subtitle: [...about, made], sections, count: sections[0]?.rows.length ?? 0 },
   });
   const byClient = client ? { clientId: client.id } : {};
+
+  if (kind === "monthly_report") {
+    const wanted = cleanMonth(month);
+    const report = await prisma.report.findFirst({
+      where: { organizationId, clientId: client!.id, isDemo: false, kind: "monthly", ...(wanted ? { month: wanted } : {}) },
+      orderBy: [{ month: "desc" }, { version: "desc" }],
+    });
+    if (!report) {
+      return {
+        ok: false,
+        problem: `${client!.businessName} has no monthly report${wanted ? ` for ${monthLabel(wanted)}` : ""} in the tool yet. Reports are drafted from the 3rd of each month; say "write ${client!.businessName}'s report" to have last month's drafted now.`,
+      };
+    }
+    return { ok: true, table: monthlyReportTable(report, client!.businessName, now) };
+  }
 
   if (kind === "slow_sites") {
     const sites = await siteSpeeds(organizationId, client?.id);

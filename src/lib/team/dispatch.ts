@@ -1,3 +1,5 @@
+import { draftMonthlyReport, previousPeriod } from "@/lib/reports/monthly-draft";
+import { monthLabel, STATUS_PLAIN } from "@/lib/reports/monthly-file";
 import { can } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { matchClient, pickByName, type RawAction } from "@/lib/team/actions";
@@ -16,7 +18,7 @@ import { runTeamTick } from "@/lib/team/tick";
  * (an outreach email only ever becomes a draft in Review & Approvals).
  */
 
-export const RUNNABLE_AGENTS = ["researcher", "email_writer", "seo_analyst", "client_health", "content_planner", "site_technician", "team"] as const;
+export const RUNNABLE_AGENTS = ["researcher", "email_writer", "seo_analyst", "client_health", "content_planner", "report_writer", "site_technician", "team"] as const;
 export type RunnableAgent = (typeof RUNNABLE_AGENTS)[number];
 
 export interface AgentStart {
@@ -87,7 +89,7 @@ export async function startAgent(organizationId: string, raw: RawAction, actor: 
   if (!can(actor.role, "automation.write")) return { status: "not_allowed", detail: "Your role cannot put the team to work." };
   const agent = raw.agent.trim().toLowerCase();
   if (!isRunnable(agent)) {
-    return { status: "problem", detail: "I can put these to work: the Researcher, the Email Writer, the SEO Analyst, Client Health, the Content Planner, the Site Technician, or the whole team. Which one?" };
+    return { status: "problem", detail: "I can put these to work: the Researcher, the Email Writer, the SEO Analyst, Client Health, the Content Planner, the Report Writer, the Site Technician, or the whole team. Which one?" };
   }
 
   if (agent === "researcher" || agent === "email_writer") {
@@ -128,6 +130,19 @@ export async function startAgent(organizationId: string, raw: RawAction, actor: 
   const clients = await prisma.client.findMany({ where: { organizationId, isDemo: false }, select: { id: true, organizationId: true, businessName: true } });
   const found = matchClient(raw.client, clients);
   if ("problem" in found) return { status: "problem", detail: found.problem };
+  if (agent === "report_writer") {
+    // Last month's report for this one client; the scheduler writes the others from the 3rd of the month.
+    const period = previousPeriod(now);
+    const existing = await prisma.report.findFirst({ where: { organizationId, clientId: found.client.id, kind: "monthly", month: period }, select: { status: true } });
+    if (existing) {
+      return { status: "problem", detail: `${found.client.businessName}'s report for ${monthLabel(period)} is already written (${(STATUS_PLAIN[existing.status] ?? existing.status).toLowerCase()}). Say "send me ${found.client.businessName}'s report" to get the file.` };
+    }
+    return {
+      status: "started",
+      detail: `The Report Writer is writing ${found.client.businessName}'s report for ${monthLabel(period)}.`,
+      background: quiet(() => draftMonthlyReport({ organizationId, clientId: found.client.id, period }, { finalAttempt: true })),
+    };
+  }
   const a = CLIENT_AGENT[agent];
   return { status: "started", detail: `The ${a.name} is ${a.doing} ${found.client.businessName}.`, background: quiet(() => a.run(found.client)) };
 }

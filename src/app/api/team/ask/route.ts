@@ -59,7 +59,7 @@ export async function POST(req: Request) {
     pending: result.pending ? { runId: result.runId, ...result.pending } : null,
     // A report it made: the same file it sent, offered here as a download.
     file: result.file
-      ? { name: result.file.name, url: `/api/team/report?kind=${encodeURIComponent(result.file.kind)}&format=${result.file.format}${result.file.client ? `&client=${encodeURIComponent(result.file.client)}` : ""}` }
+      ? { name: result.file.name, url: `/api/team/report?kind=${encodeURIComponent(result.file.kind)}&format=${result.file.format}${result.file.client ? `&client=${encodeURIComponent(result.file.client)}` : ""}${result.file.month ? `&month=${encodeURIComponent(result.file.month)}` : ""}` }
       : null,
   });
 }

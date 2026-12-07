@@ -25,7 +25,8 @@
     "check:site": "tsx scripts/check-site.ts",
     "site:add": "tsx scripts/add-site.ts",
     "release:verify": "tsx scripts/release-verify.ts",
-    "seo:import": "tsx scripts/import-seo-snapshot.ts"
+    "seo:import": "tsx scripts/import-seo-snapshot.ts",
+    "cc:queue": "tsx --env-file=.env scripts/claude-code-queue.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.13.0",

@@ -45,6 +45,13 @@ never run `npm run pilots` or `npm run db:seed:demo` against it, and no sample d
     (only to TELEGRAM_CHAT_ID and ALERT_EMAIL_TO, never an address from a request);
     `GET /api/team/report`. Approve/reject goes through `lib/approvals/decide.ts`, the same
     code as the page's button; by voice it refuses to approve outreach while live sending is on.
+    A client's monthly report is a file too (`reports/monthly-file.ts`, kind `monthly_report`).
+    "Send it when it is final" is a standing request (`watches.ts`, model `AssistantWatch`):
+    final means the report has left Draft; the file goes out when that happens (the report
+    route, the Assistant's own status change, or the `run-monitors` tick). `set_report_status`
+    changes a report only after the owner's yes. `office-facts.ts` tells the Assistant which
+    reports exist, what it was asked to send later, and where the website fixes stand. The
+    Assistant must do the thing or send the file, never send the owner to a page for it.
     Prospects: the Researcher (`research.ts` pure + `researcher.ts` runner) reviews one lead's
     website with `research/*` and saves a dossier; the Email Writer (`email-writing.ts` pure +
     `email-writer.ts` runner) writes one email per lead from that dossier and leaves it PENDING
@@ -59,9 +66,12 @@ never run `npm run pilots` or `npm run db:seed:demo` against it, and no sample d
     that could not be confirmed never reaches the Email Writer.
   - `telegram/*` — the alerts bot answering questions: `POST /api/telegram/webhook`
     (secret-gated, only the alerts chat is answered), voice notes via Google Speech-to-Text.
+  - `agents/*` — the Automation System page's agent cards (`registry.ts`) and the website
+    fix queue Claude Code works from the owner's computer (`claude-code.ts`,
+    `scripts/claude-code-queue.ts`, `changes/lifecycle.ts` + `changes/recheck.ts`).
   - `audit.ts`, `telemetry.ts`, `api-logger.ts` — audit + observability.
 - `src/lib/schemas/*` — Zod input/output schemas. `src/components/ui/*` — shared UI.
-- `prisma/schema.prisma` — 69 models. `prisma/seed.ts` (system-only, production-safe),
+- `prisma/schema.prisma` — 70 models. `prisma/seed.ts` (system-only, production-safe),
   `prisma/seed-demo.ts` (dev sample data). `tests/*` — vitest. `e2e/*` — Playwright.
   `scripts/*` — data + auth ops.
 
@@ -103,6 +113,7 @@ npm run data:clean-demo -- --confirm # back up + remove demo rows (transactional
 npm run auth:reset-founder           # rotate founder password (prints once, local)
 npm run data:backup                  # copy every table to backups/ (read-only, verified)
 npm run lint                         # eslint (the build does not lint)
+npm run cc:queue -- status           # Claude Code's website fix queue (see below)
 npm run test:e2e                     # Playwright (needs: playwright install + dev server)
 ```
 
@@ -116,9 +127,40 @@ Health check: `GET /api/health` reports server/db/schema/authConfigured (no secr
 Hostinger cron jobs call secret-gated `/api/cron/*` endpoints (list in
 `docs/PRODUCTION_READINESS.md`). The 15-minute `run-monitors` tick also fires the
 "report due" trigger, sends the daily site report (from 04:00 UTC) and, from the 3rd of
-the month, drafts last month's client reports. `run-monitors` and `process-outreach` each
+the month, drafts last month's client reports. It also sends any report the owner asked for
+"when final" that has become final. `run-monitors` and `process-outreach` each
 work on one prospect per call after responding (website review, then the email draft). Email to prospects stays off unless
 `OUTREACH_LIVE_SENDING` is set; campaigns are locked to the allowed recipient list.
+
+## Claude Code: website fixes
+When the owner says "do the website fixes" ("website fixes karo"), you are the tool's
+Claude Code agent. The tool cannot start you; you go to its queue. The Automation System
+page shows you as connected from your last visit (`lib/agents/claude-code.ts`).
+
+1. `npm run cc:queue -- status` records the visit and prints the queue.
+2. `toApply` first (the owner approved these in Review & Approvals). For each one:
+   read its scope; change only the site and the files it names; keep a copy of every file
+   before you change it (`backups/site-fixes/<approvalId>/`); make the change; then
+   `npm run cc:queue -- executed <approvalId> "<what you changed>"` and
+   `npm run cc:queue -- verify <approvalId>` (re-runs the check that found the issue).
+   If the check still fails because of your change, put the copy back and record
+   `rolledback`. If you cannot do it inside the scope, record `failed` with the reason.
+   Never widen the scope yourself.
+3. `toVerify`: run `verify` again; a speed check can need a few minutes after a change.
+4. `toPlan` (open issues with no fix written): look, read-only, at the site's real files
+   (Hostinger connection: `hosting_files_website-content`) and the live page until you know
+   the cause. Then write one proposal per issue (format at the top of
+   `scripts/claude-code-queue.ts`) and file it with `propose`. It waits for the owner's yes;
+   change nothing. If `earlier` shows a rejected proposal, do not file the same one again.
+   If you cannot find the cause, tell the owner instead of guessing.
+5. Tell the owner, in Roman Urdu, what was fixed, what failed and what waits for their yes.
+
+Hard rules: no change to any website without an approved, unexpired proposal
+(`executed` is refused without one, but the website would already be changed, so check
+`status` first). A static deploy replaces the whole site: deploy only from that site's
+complete, current source, and compare it with the live files first. Use a site's `dev.`
+subdomain first when it has one. Never DNS, email, databases, deletions or a client's
+Google accounts under a website fix.
 
 ## Adding a feature (checklist)
 1. Prisma model (+ `organizationId`, indexes on org/client/status/date) → migration.

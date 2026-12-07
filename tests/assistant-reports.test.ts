@@ -25,8 +25,13 @@ const checker = vi.hoisted(() => ({ settleTask: vi.fn() }));
 const prospects = vi.hoisted(() => ({
   gatherProspectFacts: vi.fn(async () => ({ prospects: { waitingForReview: 0, waitingForEmail: 0, reviewedTotal: 0, outreachDraftsWaiting: 0, latestReviews: [] }, team: [] })),
 }));
+const office = vi.hoisted(() => {
+  const none = { monthlyReports: [], reportsToSendWhenFinal: [], websiteFixes: { claudeCode: "Not connected yet", openIssuesWithNoFixWritten: 0, fixesWaitingForYourYes: [], approvedWaitingForClaudeCode: [], changedButCheckNotPassedYet: [] } };
+  return { NO_OFFICE_FACTS: none, gatherOfficeFacts: vi.fn(async () => none) };
+});
 
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
+vi.mock("@/lib/team/office-facts", () => office);
 vi.mock("@/lib/ai/llm-json", () => ai);
 vi.mock("@/lib/team/daily", () => daily);
 vi.mock("@/lib/team/task-check", () => checker);
@@ -188,6 +193,11 @@ describe("reports: the rows, from the tool's own records", () => {
   it("builds every kind of report for the right organization, with an honest empty line", async () => {
     for (const kind of REPORT_KINDS) {
       const r = await loadReport("org1", kind, "", now);
+      if (kind === "monthly_report") {
+        // One client's report: with no client named, the owner is asked which.
+        expect(r.ok, kind).toBe(false);
+        continue;
+      }
       expect(r.ok, kind).toBe(true);
       if (!r.ok) continue;
       expect(r.table.sections[0]!.columns.reduce((n, c) => n + c.width, 0), kind).toBe(PAGE_WIDTH);

@@ -8,6 +8,7 @@ import { sendDailyDigest } from "@/lib/monitoring/daily-digest";
 import { draftDueMonthlyReports } from "@/lib/reports/draft-due";
 import { EMPTY_TICK, runTeamTick, tickLine } from "@/lib/team/tick";
 import { prospectLine, prospectTick } from "@/lib/team/prospect-work";
+import { settleWatches, watchLine } from "@/lib/team/watches";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -103,6 +104,9 @@ export async function GET(req: Request) {
 
   // One prospect takes about a minute (its website is read and tested), so it is worked on after this answer.
   after(async () => {
+    // Reports the owner asked for "when final" go out first: that takes a second.
+    const sent = watchLine(await settleWatches().catch(() => ({ sent: 0, waiting: 0 })));
+    if (sent) await telemetry.info({ source: "cron.report-requests", message: sent });
     const line = prospectLine(await prospectTick());
     if (line) await telemetry.info({ source: "cron.prospects", message: line });
   });

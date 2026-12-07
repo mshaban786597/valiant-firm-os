@@ -23,6 +23,8 @@ export interface ReportTable {
   sections: PdfSection[];
   /** How many rows the first section has: what the report is about. */
   count: number;
+  /** The file's name without the date, when the report's own label is not enough. */
+  fileBase?: string;
 }
 
 export interface ReportFile {
@@ -35,7 +37,7 @@ const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(
 
 /** The report as a file. The same rows either way; Excel gets one sheet per section. */
 export function reportFile(table: ReportTable, format: ReportFormat, day: string): ReportFile {
-  const base = `${slug(REPORT_LABEL[table.kind])}_${day}`;
+  const base = `${table.fileBase ?? slug(REPORT_LABEL[table.kind])}_${day}`;
   if (format === "excel") {
     const names = sheetNames(table.sections.map((s) => s.heading));
     const sheets: XlsxSheet[] = table.sections.map((s, i) => ({
@@ -92,7 +94,7 @@ export type ChannelResult = "sent" | "failed" | "not_set_up";
  */
 export function reportOutcome(
   language: "english" | "roman_urdu" | "urdu_script",
-  r: { label: string; count: number; format: ReportFormat; telegram?: ChannelResult; email?: ChannelResult; downloadHere: boolean },
+  r: { label: string; count: number | null; format: ReportFormat; telegram?: ChannelResult; email?: ChannelResult; downloadHere: boolean },
 ): string {
   const file = r.format === "excel" ? "Excel" : "PDF";
   const went = (where: "telegram" | "email", result: ChannelResult | undefined): string => {
@@ -105,10 +107,10 @@ export function reportOutcome(
   };
   const parts =
     language === "english"
-      ? [`The ${file} "${r.label}" is ready, with ${r.count} ${r.count === 1 ? "row" : "rows"}.`]
+      ? [`The ${file} "${r.label}" is ready${r.count === null ? "" : `, with ${r.count} ${r.count === 1 ? "row" : "rows"}`}.`]
       : language === "roman_urdu"
-        ? [`"${r.label}" ki ${file} tayar hai, is mein ${r.count} lines hain.`]
-        : [`رپورٹ کی ${file === "PDF" ? "پی ڈی ایف" : "ایکسل"} فائل تیار ہے، اس میں ${r.count} سطریں ہیں۔`];
+        ? [`"${r.label}" ki ${file} tayar hai${r.count === null ? "" : `, is mein ${r.count} lines hain`}.`]
+        : [`رپورٹ کی ${file === "PDF" ? "پی ڈی ایف" : "ایکسل"} فائل تیار ہے${r.count === null ? "" : `، اس میں ${r.count} سطریں ہیں`}۔`];
   parts.push(went("telegram", r.telegram), went("email", r.email));
   if (r.downloadHere) parts.push(language === "english" ? "You can also open it from the button below." : language === "roman_urdu" ? "Neeche wale button se bhi khol sakte hain." : "نیچے والے بٹن سے بھی کھول سکتے ہیں۔");
   return parts.filter(Boolean).join(" ");

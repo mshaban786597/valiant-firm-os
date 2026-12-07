@@ -1,10 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requirePermission } from "@/lib/api-permission";
-import { prisma } from "@/lib/prisma";
-import { executeChange, rollbackChange, verifyChange } from "@/lib/changes/lifecycle";
-import { runMonitorCheck } from "@/lib/monitoring/runner";
-import { recordCheckResult } from "@/lib/monitoring/incidents";
+import { executeChange, rollbackChange } from "@/lib/changes/lifecycle";
+import { verifyByRecheck } from "@/lib/changes/recheck";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -49,37 +47,7 @@ export async function POST(req: Request, props: { params: Promise<{ id: string }
   }
 
   // verify: re-run the original check that raised the incident.
-  const approval = await prisma.approvalRequest.findFirst({
-    where: { id: params.id, organizationId: org.organizationId },
-    select: { incidentId: true },
-  });
-  if (!approval) return NextResponse.json({ ok: false, error: "Change not found." }, { status: 404 });
-  const incident = approval.incidentId
-    ? await prisma.incident.findFirst({
-        where: { id: approval.incidentId, organizationId: org.organizationId },
-        include: { monitor: true },
-      })
-    : null;
-  const monitor = incident?.monitor ?? null;
-  if (!monitor) {
-    return NextResponse.json(
-      { ok: false, error: "This change is not linked to a check that can be re-run." },
-      { status: 409 },
-    );
-  }
-  if (monitor.type === "LEAD_ROUTE" || monitor.type === "CUSTOM") {
-    return NextResponse.json(
-      { ok: false, error: "This check has no automated probe. Record its result from Monitoring, then verify." },
-      { status: 409 },
-    );
-  }
-  const r = await verifyChange({
-    ...base,
-    recheck: async () => {
-      const result = await runMonitorCheck(monitor);
-      await recordCheckResult(monitor, result, { trigger: "manual" });
-      return { passed: result.status === "ok", detail: result.detail ?? result.status };
-    },
-  });
-  return NextResponse.json(r.ok ? r : { ...r, error: r.message }, { status: r.ok ? 200 : 409 });
+  const r = await verifyByRecheck(base);
+  const { status, ...rest } = r;
+  return NextResponse.json(r.ok ? rest : { ...rest, error: r.message }, { status });
 }

@@ -89,7 +89,7 @@ Run with `npm run pilots`. Staging fixture `staging.pcgutters.example`, broken l
 6. Report built from persisted observations; client-ready refused while work is outstanding and for an outdated version; latest version released.
 7. Deployment check: baseline vs staging manifest, expected / checked / failed / skipped, Robots declared as an environment difference; a broken candidate fails on H1 and form routing.
 
-Status: **Fixture verified**. The patch itself is simulated by a fixture worker: no real code was changed on any site. Running Claude Code against a real client repository on an isolated branch is **Pending** (needs a named repository and environment).
+Status: **Fixture verified**. The patch itself is simulated by a fixture worker: no real code was changed on any site. Since 2026-12-07 Claude Code works real issues from the owner's computer through the fix queue (`npm run cc:queue`, rules in CLAUDE.md): it files a proposal per open issue, and changes a website only after that proposal is approved.
 
 ## Phase 4 — Sales & Outreach: prospect → onboarding (fixture, demo scope)
 

@@ -12,7 +12,7 @@ import { REPORT_GUIDE } from "@/lib/team/report-kinds";
  * these are money and client records.
  */
 
-export const ACTION_TYPES = ["none", "record_payment", "add_task", "add_lead", "complete_task", "decide_approval", "draft_outreach", "pick_content", "send_brief", "send_report", "find_prospects", "run_agent"] as const;
+export const ACTION_TYPES = ["none", "record_payment", "add_task", "add_lead", "complete_task", "decide_approval", "draft_outreach", "pick_content", "send_brief", "send_report", "find_prospects", "run_agent", "watch_report", "set_report_status"] as const;
 export type ActionType = (typeof ACTION_TYPES)[number];
 
 /** One flat object, so the model's reply always has the same keys; the fields a type does not use are left empty. */
@@ -43,6 +43,8 @@ export const actionSchema = z.object({
   idea: z.string(),
   keyword: z.string(),
   agent: z.string(),
+  month: z.string(),
+  report_status: z.enum(["Draft", "QA", "Sent"]),
 });
 
 export type RawAction = z.infer<typeof actionSchema>;
@@ -75,12 +77,16 @@ export const NO_ACTION: RawAction = {
   idea: "",
   keyword: "",
   agent: "",
+  month: "",
+  // Only read for set_report_status; the harmless one is the default.
+  report_status: "Draft",
 };
 
 const REPORT_RULES = `- send_report: the owner asks for a list or a report as a file (a PDF, an Excel sheet, "send me", "email me", "bhej do"). report is one of these names:
 ${REPORT_GUIDE}
-  format is "excel" when they ask for Excel or a sheet, otherwise "pdf". deliver is "email" when they say email, "telegram" when they say Telegram, "both" when they say both, and "telegram" when they name no place. client is a client's name copied exactly from the data when they want it for one client, otherwise empty.
-  The file is made and sent by the tool straight away, without a confirmation: it only goes to the owner's own Telegram chat and alerts inbox. In "answer", say in one or two sentences what the report shows, with the main number from the data. Do not say that you are sending it, will send it or have sent it: the tool adds what happened itself, after your answer. If no report in the list fits what they asked for, set type "none" and say which reports you can send.`;
+  format is "excel" when they ask for Excel or a sheet, otherwise "pdf". deliver is "email" when they say email, "telegram" when they say Telegram, "both" when they say both, and "telegram" when they name no place. client is a client's name copied exactly from the data when they want it for one client, otherwise empty. For monthly_report, client is needed (ask which client when none was named) and month is the month they named as YYYY-MM, or empty for that client's newest report.
+  The file is made and sent by the tool straight away, without a confirmation: it only goes to the owner's own Telegram chat and alerts inbox. In "answer", say in one or two sentences what the report shows, with the main number from the data. Do not say that you are sending it, will send it or have sent it: the tool adds what happened itself, after your answer. If no report in the list fits what they asked for, set type "none" and say which reports you can send.
+- watch_report: the owner wants a client's monthly report given to them once it is final, ready or done ("report jab final ho mujhe dena", "jab report tayar ho bhej dena", "send me Polar's report when it is finished"). client is the client's name copied exactly from the data, and only when the owner named that client in this question or earlier in this conversation: never pick one for them. If they named none, still set type "watch_report" and leave client empty: the tool asks which client. month is YYYY-MM when they named a month, otherwise empty. deliver is "telegram" or "email" only when the owner named that one, otherwise "both". It is always a PDF: never ask how or where they want it. The tool does this straight away, without a confirmation: a report that is already final is sent now; a draft is sent now and the final file follows by itself the moment the report is marked final; a report not written yet is waited for. In "answer", say in one short sentence whose report you understood, and ask nothing. The tool replaces it with what really happened, and never sends the owner to the Reports page.`;
 
 export const ACTION_RULES = `What you can add to the tool, when the owner tells you to and only then. You fill in "action"; nothing is saved until the owner confirms it on the screen.
 - record_payment: a client paid money. client is the client's name copied exactly from the data. amount is the money received, as a number. date is the day it was received as YYYY-MM-DD. Today is "ownerDate" in the data (the owner's own date, which can be a day ahead of the UTC time in "asOf"): use it when no day was said or they said "aaj" or "today", and the day before it for "kal" or "yesterday". remaining is how much the owner said is still owed, and remaining_given is true only when they said it.
@@ -90,15 +96,18 @@ export const ACTION_RULES = `What you can add to the tool, when the owner tells 
 - decide_approval: the owner says yes or no to ONE item waiting in Review & Approvals (an outreach email, a fix). approval is the item's name copied exactly from "waitingForApproval" in the data; decision is "approve" or "reject". One item at a time: for "approve all" or several at once, set type "none" and say that each one is approved by name, or on the Review & Approvals page.
 - draft_outreach: the owner wants an outreach email drafted for a lead. lead is the business name they said. The Email Writer writes it from the Researcher's review of that business's website. The draft goes to Review & Approvals; nothing is sent.
 - find_prospects: the owner wants new potential clients found ("naye clients dhundo", "Tampa mein roofers dhundo", "find fence companies in Ocala"). keyword is the Google search to look in, the way a customer would type it, without the place ("roof repair", "fence company"). niche is the kind of business ("Roofing"). city and state are the place; state is the two letters when it is in the United States ("FL"). If the kind of business or the city was not said, set type "none" and ask for exactly that. On their yes the tool searches Google for it, adds the businesses that rank below the first page to Leads, the Researcher reviews each website (ranking, speed, SEO, design) and the Email Writer drafts an email for each. Nothing is sent.
-- run_agent: the owner tells one of the team to work now ("researcher ko kaam par lagao", "leads ki websites check karo", "email writer se emails likhwao", "SEO analyst se Polar ka analysis karwao", "team ko kaam par lagao"). agent is one of: researcher (reviews leads' websites: Google ranking, speed, SEO problems, how dated the design is, and finds the email address), email_writer (writes each lead's outreach email from that review), seo_analyst, client_health, content_planner (these three work on one client: client is its name copied exactly from the data, and if no client was named set type "none" and ask which), site_technician (writes the note for an open website issue), team (everything that is due). For researcher and email_writer, lead is the business name when they named one lead, and empty when they mean the leads that are waiting. This starts straight away, without a confirmation, and goes on in the background: it writes only inside the tool, and an email only ever becomes a draft in Review & Approvals. In "answer", say in one sentence which agent you are putting to work and on what. Do not say it is finished and do not say what it found: the tool adds what happened itself.
+- run_agent: the owner tells one of the team to work now ("researcher ko kaam par lagao", "leads ki websites check karo", "email writer se emails likhwao", "SEO analyst se Polar ka analysis karwao", "team ko kaam par lagao"). agent is one of: researcher (reviews leads' websites: Google ranking, speed, SEO problems, how dated the design is, and finds the email address), email_writer (writes each lead's outreach email from that review), seo_analyst, client_health, content_planner, report_writer (writes one client's monthly report for last month from Google's numbers: "Polar ki report banao") (these four work on one client: client is its name copied exactly from the data, and if no client was named set type "none" and ask which), site_technician (writes the note for an open website issue), team (everything that is due). For researcher and email_writer, lead is the business name when they named one lead, and empty when they mean the leads that are waiting. This starts straight away, without a confirmation, and goes on in the background: it writes only inside the tool, and an email only ever becomes a draft in Review & Approvals. In "answer", say in one sentence which agent you are putting to work and on what. Do not say it is finished and do not say what it found: the tool adds what happened itself.
 - pick_content: the owner wants one of the Content Planner's ideas written ("ye wala likhwa do", "write the attic one", "is par content banao"). You do not write the content: picking the idea puts it in the Content Pipeline with a writing task, and that is what they are asking for. client is copied exactly from the data, and idea is the idea's title copied exactly from that client's "contentIdeasToPick". If no idea there fits what they said, set type "none" and name the ideas that are waiting. When they name an idea and say to write it, that is the instruction: fill in pick_content now and do not ask whether they want it.
+- set_report_status: the owner says a client's monthly report is final, checked, ready, or was sent to the client ("Polar ki report final kar do", "report check ho gayi", "mark Polar's report as sent"). client is copied exactly from the data, month is YYYY-MM when they named one and empty otherwise. report_status is "QA" when they say it is final, checked, ready or approved, "Sent" only when they say it was sent or given to the client or should be shown to the client, and "Draft" when they want it moved back. This needs the owner's confirmation.
 - send_brief: the owner asks for the daily brief now. It is written and sent to the owner's alert channels straight away, without a confirmation. In "answer", say in one sentence that the brief is being prepared; the tool adds whether it went.
 ${REPORT_RULES}
 Rules for actions:
 - A question is not an instruction: "how much did Polar pay?" is answered from the data with type "none".
-- For record_payment, add_task, add_lead, complete_task, decide_approval, draft_outreach, pick_content and find_prospects: in "answer", say in one or two sentences what you understood (who, how much, which day) and ask the owner to confirm. Never say it is done, saved or added: it is not, until they confirm.
+- For record_payment, add_task, add_lead, complete_task, decide_approval, draft_outreach, pick_content, find_prospects and set_report_status: in "answer", say in one or two sentences what you understood (who, how much, which day) and ask the owner to confirm. Never say it is done, saved or added: it is not, until they confirm.
 - Use only what the owner said. Never compute, round or guess an amount, and never pick a client they did not name. If the client is unclear or not in the data, or the amount is missing, set type "none" and ask for exactly that in the answer.
-- Anything else the owner wants done (sending an email to a client or a prospect yourself, approving several things at once, uploading a file of leads, editing a website, changing an invoice) is type "none": say that it cannot be done by voice yet and name the page where they can do it. Leads from a file are uploaded on the Leads page.
+- Never send the owner to a page to download, open or read something you can send as a file. A list or a report is sent with send_report, a client's monthly report with send_report (monthly_report) or watch_report.
+- A change to a website is not made by you. Claude Code makes website fixes from the owner's computer: it writes a fix for each open issue, the owner approves it (decide_approval works for a fix), and Claude Code then makes the change. "websiteFixes" in the data says what is waiting and whether Claude Code has come for its work lately. If fixes are approved and waiting, say that they are done when the owner opens Claude Code and says "do the website fixes".
+- Anything else the owner wants done that is not in this list (sending an email to a client or a prospect yourself, approving several things at once, uploading a file of leads, changing an invoice) is type "none": say in one sentence that you cannot do that by voice yet, name the page where it is done, and offer the nearest thing in this list that you can do. Leads from a file are uploaded on the Leads page.
 - When the owner did not ask for anything to be added, type is "none" and every other field of action is empty or zero.`;
 
 /** Where nobody is signed in: answers only. */
@@ -108,7 +117,7 @@ export const NO_ACTIONS_HERE = `You cannot add, change or send anything from her
 export type ActionMode = "app" | "telegram" | "none";
 
 /** Telegram: reports can be sent to the chat, but nothing is added or changed from there. */
-export const TELEGRAM_ACTION_RULES = `From here you can do one thing besides answering: send a report as a file into this chat. You fill in "action".
+export const TELEGRAM_ACTION_RULES = `From here you can do two things besides answering: send a report as a file into this chat (send_report), and send a client's monthly report when it is final (watch_report). You fill in "action".
 ${REPORT_RULES}
 You cannot add or change anything from here: no payment, task or lead. If the owner asks for that, set action.type to "none" and say that it is done in the app, by typing or speaking to the Assistant there. When no report was asked for, type is "none" and every other field of action is empty or zero.`;
 
@@ -262,6 +271,7 @@ export type PendingData =
   | { kind: "decide_approval"; approvalId: string; title: string; decision: "approve" | "reject" }
   | { kind: "draft_outreach"; leadId: string; business: string }
   | { kind: "find_prospects"; keyword: string; niche: string; city: string; state: string }
+  | { kind: "set_report_status"; reportId: string; client: string; month: string; from: string; to: "Draft" | "QA" | "Sent" }
   | { kind: "pick_content"; runId: string; index: number; client: string; title: string };
 
 export interface PendingAction {
