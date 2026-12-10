@@ -29,14 +29,22 @@ export interface MailboxConfig {
 
 const EMAIL = /[^\s<>"]+@[^\s<>"]+\.[^\s<>"]+/;
 
+/** The name a recipient sees next to the address: OUTREACH_SENDER_NAME, or "Valiant Firm". */
+function senderName(env: Env): string {
+  const name = (env.OUTREACH_SENDER_NAME ?? "").replace(/["<>\r\n]/g, "").trim() || "Valiant Firm";
+  return /[,;:@()[\]]/.test(name) ? `"${name}"` : name;
+}
+
 /** The mailbox settings, or null when the mailbox is not fully configured. */
 export function mailboxConfig(env: Env = process.env): MailboxConfig | null {
   const user = (env.OUTREACH_SMTP_USER ?? "").trim();
   const password = env.OUTREACH_SMTP_PASSWORD ?? "";
   if (!user || !password) return null;
-  const from = (env.OUTREACH_EMAIL_FROM ?? "").trim() || user;
-  const address = (from.match(EMAIL) ?? user.match(EMAIL) ?? [""])[0].toLowerCase();
+  const set = (env.OUTREACH_EMAIL_FROM ?? "").trim() || user;
+  const address = (set.match(EMAIL) ?? user.match(EMAIL) ?? [""])[0].toLowerCase();
   if (!address) return null;
+  // A bare address shows in an inbox as the address itself: give it the sender's name.
+  const from = set.includes("<") ? set : `${senderName(env)} <${set}>`;
   const port = Math.floor(Number(env.OUTREACH_SMTP_PORT)) || 465;
   return { host: (env.OUTREACH_SMTP_HOST ?? "").trim() || "smtp.hostinger.com", port, user, password, from, address };
 }

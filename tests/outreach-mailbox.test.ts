@@ -75,9 +75,13 @@ describe("outreach mailbox settings", () => {
     expect(mailboxConfig(MAILBOX)).toMatchObject({
       host: "smtp.hostinger.com",
       port: 465,
-      from: "sam@outreach.example",
+      from: "Valiant Firm <sam@outreach.example>",
       address: "sam@outreach.example",
     });
+    // The name beside the address can be set; a bare address never goes out without one.
+    expect(mailboxConfig({ ...MAILBOX, OUTREACH_SENDER_NAME: " Sam at Valiant " })!.from).toBe("Sam at Valiant <sam@outreach.example>");
+    expect(mailboxConfig({ ...MAILBOX, OUTREACH_SENDER_NAME: "Lee, Sam <x>" })!.from).toBe('"Lee, Sam x" <sam@outreach.example>');
+    expect(mailboxConfig({ ...MAILBOX, OUTREACH_EMAIL_FROM: "hello@outreach.example" })).toMatchObject({ from: "Valiant Firm <hello@outreach.example>", address: "hello@outreach.example" });
     const named = mailboxConfig({ ...MAILBOX, OUTREACH_EMAIL_FROM: "Sam Lee <Sam@Outreach.example>", OUTREACH_SMTP_PORT: "587" });
     expect(named).toMatchObject({ from: "Sam Lee <Sam@Outreach.example>", address: "sam@outreach.example", port: 587 });
   });
@@ -96,7 +100,7 @@ describe("outreach mail message", () => {
 
   it("sends the first email as a new conversation with an unsubscribe header", () => {
     const mail = buildMail(first, cfg);
-    expect(mail).toMatchObject({ from: "sam@outreach.example", to: "owner@prospect.example", subject: "Quick idea", text: "Hello" });
+    expect(mail).toMatchObject({ from: "Valiant Firm <sam@outreach.example>", to: "owner@prospect.example", subject: "Quick idea", text: "Hello" });
     expect(mail.inReplyTo).toBeUndefined();
     expect(mail.headers["List-Unsubscribe"]).toBe("<mailto:sam@outreach.example?subject=unsubscribe>");
   });
