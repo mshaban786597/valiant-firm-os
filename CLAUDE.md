@@ -2,6 +2,26 @@
 
 Architecture, conventions, and commands for future sessions. Read this first.
 
+## STOP before any deploy or Hostinger setting change (since 2026-12-12)
+This folder is **not** the source of the live tool any more. Its `origin`
+(`mshaban786597/valiant-firm-os`) is the owner's old copy. The live tool at
+app.valiantfirm.net is built from Valiant's own repository, `Valiant-Firm/agency-os`,
+branch `main`, and uses Valiant's own database. The rules are in Jira **BA-52** and
+**BA-47** (valiantfirm.atlassian.net): read them first.
+
+- **Do not deploy from this folder** (`hosting_deploy` with a `git archive` of this
+  branch). On 2026-12-10 that replaced the live tool with this older copy.
+- **Do not run `hosting_nodejs_replace-environment-variables`** for app.valiantfirm.net.
+  It is a full replace and the live values are masked, so the old `DATABASE_URL` in
+  `.env.hostinger.local` went back to the server unnoticed on 2026-12-10 and the tool ran
+  on the old database for 29 hours. Those lines are commented out in that file now.
+  A single setting is changed in hPanel, or by the session that works in the real repository.
+- New work: clone `Valiant-Firm/agency-os`, branch from `main`, push the branch there.
+  This computer's GitHub account had no access to it on 2026-12-12 (ask Joel).
+- After any deploy, `GET /api/health` must still show `"db":"4eb8601a"`.
+- The local `.env` here points at the **retired** database (`ep-silent-dawn`), not the
+  live one. Nothing checked against it says anything about the live tool.
+
 ## Stack
 Next.js 16.4 (App Router) · React 19 · TypeScript (strict) · Prisma 5.22 (Postgres, Neon) ·
 NextAuth v4 (Credentials + JWT) · Zod 4 · Tailwind · Recharts · Vitest ·
@@ -9,8 +29,9 @@ Playwright (E2E). API routes run on the **Node.js runtime** (Prisma/bcrypt).
 
 Live at https://app.valiantfirm.net on Hostinger (Node.js 22). The build script is
 `next build --webpack`: Turbopack cannot build on that host. `next build` no longer
-lints; run `npm run lint` (`eslint .`). The local `.env` points at the **live database**:
-never run `npm run pilots` or `npm run db:seed:demo` against it, and no sample data anywhere.
+lints; run `npm run lint` (`eslint .`). The local `.env` pointed at the live database until
+2026-12-11 (now the retired one, see above): still never run `npm run pilots` or
+`npm run db:seed:demo` against it, and no sample data anywhere.
 
 ## Layout
 - `src/app/(app)/*` — authenticated pages (server components fetch via Prisma).
