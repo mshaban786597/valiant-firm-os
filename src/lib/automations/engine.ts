@@ -3,6 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/audit";
 import { telemetry } from "@/lib/telemetry";
 import { LEAD_TRANSITIONS, canTransition } from "@/lib/status";
+import { scoreAndSaveLead } from "@/lib/ai/score-and-save-lead";
+import { notify } from "@/lib/notifications/dispatch";
 import {
   actionsSchema,
   type TriggerContext,
@@ -11,6 +13,13 @@ import {
 } from "@/lib/automations/types";
 
 const MAX_ATTEMPTS = 3;
+
+/** Who or what the event was about, when the trigger said: a workflow's alert text is fixed. */
+function aboutLine(ctx: TriggerContext): string | null {
+  const p = ctx.payload ?? {};
+  const name = p.businessName ?? p.clientName ?? p.profile;
+  return typeof name === "string" && name.trim() ? `About: ${name.trim()}` : null;
+}
 
 async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
   let lastErr: unknown;
@@ -51,15 +60,26 @@ async function executeAction(
     }
 
     case "create_alert": {
+      const about = aboutLine(ctx);
+      const body = [action.config.body ?? action.config.title, about].filter(Boolean).join("\n");
       const alert = await prisma.founderAlert.create({
         data: {
           organizationId: ctx.organizationId,
           clientId: ctx.clientId ?? null,
           title: action.config.title,
-          body: action.config.body ?? action.config.title,
+          body,
           severity: action.config.severity,
         },
       });
+      // Also to the alert channels (email, Telegram). Never throws.
+      await notify({
+        organizationId: ctx.organizationId,
+        event: "workflow_alert",
+        title: action.config.title,
+        body,
+        severity: action.config.severity,
+        path: "/dashboard",
+      }).catch(() => []);
       return `alert:${alert.id}`;
     }
 
@@ -80,6 +100,26 @@ async function executeAction(
         data: { status: action.config.status },
       });
       return `lead_status:${action.config.status}`;
+    }
+
+    case "score_lead": {
+      if (!ctx.leadId) throw new Error("score_lead requires a lead in context");
+      if ((ctx.depth ?? 0) > 0) {
+        throw new Error("score_lead cannot run in a workflow started by a score or by another workflow");
+      }
+      const lead = await prisma.lead.findFirst({
+        where: { id: ctx.leadId, organizationId: ctx.organizationId },
+      });
+      if (!lead) throw new Error("score_lead: lead not found");
+      const scored = await scoreAndSaveLead(lead, ctx.organizationId);
+      await runTrigger("lead_scored", {
+        organizationId: ctx.organizationId,
+        userId: ctx.userId,
+        leadId: lead.id,
+        depth: 1,
+        payload: { compositeScore: scored.score.composite_score, queued: scored.queued, via: "automation" },
+      }).catch(() => []);
+      return `lead_score:${scored.score.composite_score}(${scored.provider}${scored.queued ? ",queued" : ""})`;
     }
 
     case "draft_email_campaign": {

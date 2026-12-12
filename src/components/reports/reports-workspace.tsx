@@ -56,7 +56,7 @@ export function ReportsWorkspace({
         </button>
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-card-border bg-card shadow-sm">
+      <div className="overflow-x-auto rounded-xl border border-card-border bg-card shadow-card">
         <table className="w-full border-collapse text-sm">
           <thead className="bg-background/40 text-left text-xs uppercase tracking-wide text-muted">
             <tr>
@@ -64,7 +64,7 @@ export function ReportsWorkspace({
               <th className="px-4 py-3">Client</th>
               <th className="px-4 py-3">Organic</th>
               <th className="px-4 py-3">Status</th>
-              <th className="px-4 py-3 w-40">Actions</th>
+              <th className="px-4 py-3 w-52">Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -84,6 +84,13 @@ export function ReportsWorkspace({
                 </td>
                 <td className="px-4 py-3">
                   <div className="flex flex-wrap gap-2">
+                    <a
+                      href={`/api/team/report?kind=monthly_report&format=pdf&client=${encodeURIComponent(r.clientName)}&month=${encodeURIComponent(r.month)}`}
+                      download
+                      className="rounded-md border border-card-border px-2 py-1 text-[11px] font-semibold hover:border-valiant/40"
+                    >
+                      PDF
+                    </a>
                     <button
                       type="button"
                       onClick={() => setEdit(r)}
@@ -94,7 +101,7 @@ export function ReportsWorkspace({
                     <button
                       type="button"
                       onClick={() => setDel(r)}
-                      className="rounded-md border border-red-500/40 px-2 py-1 text-[11px] font-semibold text-red-100"
+                      className="rounded-md border border-red-500/40 px-2 py-1 text-[11px] font-semibold text-red-600 dark:text-red-200"
                     >
                       Delete
                     </button>

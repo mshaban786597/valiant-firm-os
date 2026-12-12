@@ -1,9 +1,10 @@
 import { ReportStatus } from "@prisma/client";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireApiOrg } from "@/lib/api-org";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/audit";
+import { settleWatches } from "@/lib/team/watches";
 
 const patchSchema = z
   .object({
@@ -24,10 +25,8 @@ const patchSchema = z
   })
   .strict();
 
-export async function GET(
-  _req: Request,
-  { params }: { params: { id: string } },
-) {
+export async function GET(_req: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   const org = await requireApiOrg();
   if (!org.ok) return org.response;
 
@@ -40,10 +39,8 @@ export async function GET(
   return NextResponse.json({ report });
 }
 
-export async function PATCH(
-  req: Request,
-  { params }: { params: { id: string } },
-) {
+export async function PATCH(req: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   const org = await requireApiOrg();
   if (!org.ok) return org.response;
 
@@ -82,14 +79,16 @@ export async function PATCH(
     entity: "Report",
     entityId: report.id,
   });
+  // A report the owner asked the Assistant to send "when final" goes out as soon as it leaves Draft.
+  if (report.status !== ReportStatus.Draft && existing.status === ReportStatus.Draft) {
+    after(() => settleWatches(new Date(), org.organizationId).catch(() => undefined));
+  }
 
   return NextResponse.json({ report });
 }
 
-export async function DELETE(
-  _req: Request,
-  { params }: { params: { id: string } },
-) {
+export async function DELETE(_req: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   const org = await requireApiOrg();
   if (!org.ok) return org.response;
 

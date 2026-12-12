@@ -1,48 +1,36 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { requirePermission } from "@/lib/api-permission";
 import { prisma } from "@/lib/prisma";
-import { writeAuditLog } from "@/lib/audit";
 import { notify } from "@/lib/notifications/dispatch";
-import { buildOutreachDraft } from "@/lib/outreach/draft";
+import { draftForLead } from "@/lib/team/prospect-work";
 
-/** Draft an outreach email for a lead and queue it for human approval. Never sends. */
-export async function POST(_req: Request, { params }: { params: { id: string } }) {
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 120;
+
+/**
+ * The Email Writer drafts an outreach email for a lead and queues it for
+ * human approval. A lead whose website has not been reviewed yet is reviewed
+ * first, after this answer (about a minute). Never sends.
+ */
+export async function POST(_req: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   const org = await requirePermission("approval.request");
   if (!org.ok) return org.response;
 
-  const lead = await prisma.lead.findFirst({
-    where: { id: params.id, organizationId: org.organizationId },
-  });
-  if (!lead) return NextResponse.json({ error: "Lead not found" }, { status: 404 });
+  const r = await draftForLead(org.organizationId, params.id, org.userId);
+  if (!r.ok) return NextResponse.json({ error: r.message }, { status: r.message.includes("no longer") ? 404 : 409 });
+  if (r.background) after(r.background);
 
-  const draft = buildOutreachDraft(lead);
-  const approval = await prisma.approvalRequest.create({
-    data: {
+  const approval = r.approvalId ? await prisma.approvalRequest.findUnique({ where: { id: r.approvalId } }) : null;
+  if (approval) {
+    await notify({
       organizationId: org.organizationId,
-      kind: "outreach_email",
-      title: `Outreach email → ${lead.businessName}`,
-      body: `To: ${lead.email ?? "(no email on lead)"}\nSubject: ${draft.subject}\n\n${draft.body}`,
-      payload: { to: lead.email ?? undefined, subject: draft.subject, body: draft.body },
-      entityType: "Lead",
-      entityId: lead.id,
-      requestedBy: org.userId,
-    },
-  });
-
-  await writeAuditLog({
-    organizationId: org.organizationId,
-    userId: org.userId,
-    action: "approval.request",
-    entity: "ApprovalRequest",
-    entityId: approval.id,
-    meta: { leadId: lead.id, kind: "outreach_email" },
-  });
-  await notify({
-    organizationId: org.organizationId,
-    event: "approval_requested",
-    title: approval.title,
-    path: "/approvals",
-  }).catch(() => []);
-
-  return NextResponse.json({ approval });
+      event: "approval_requested",
+      title: approval.title,
+      path: "/approvals",
+      isDemo: approval.isDemo,
+    }).catch(() => []);
+  }
+  return NextResponse.json({ approval, started: !!r.background, message: r.message });
 }
